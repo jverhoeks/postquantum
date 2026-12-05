@@ -1,0 +1,5 @@
+/pqcheck
+/pqcheck-data/
+*.exe
+*.test
+*.key
