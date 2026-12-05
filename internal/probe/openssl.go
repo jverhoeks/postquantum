@@ -3,9 +3,10 @@ package probe
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,10 +49,14 @@ func ParseOpenSSL(stdout, stderr string) OpenSSLResult {
 		case strings.HasPrefix(low, "protocol ") && strings.Contains(l, ":"):
 			r.Protocol = strings.TrimSpace(afterColon(l))
 		case strings.HasPrefix(low, "cipher ") && strings.Contains(l, ":") && !strings.Contains(low, "cipher is"):
-			r.Cipher = strings.TrimSpace(afterColon(l))
+			if c := strings.TrimSpace(afterColon(l)); realCipher(c) || r.Cipher == "" {
+				r.Cipher = c
+			}
 		case strings.Contains(low, "cipher is "):
 			i := strings.Index(low, "cipher is ")
-			r.Cipher = strings.TrimSpace(l[i+len("cipher is "):])
+			if c := strings.TrimSpace(l[i+len("cipher is "):]); realCipher(c) || r.Cipher == "" {
+				r.Cipher = c
+			}
 			if r.Protocol == "" {
 				r.Protocol = protocolFromBanner(low)
 			}
@@ -68,7 +73,9 @@ func ParseOpenSSL(stdout, stderr string) OpenSSLResult {
 			}
 		}
 	}
-	if r.Cipher != "" && r.Protocol != "" {
+	// A refused handshake still prints "Cipher is (NONE)" and a session
+	// block with "Cipher : 0000" and the protocol that was attempted.
+	if realCipher(r.Cipher) && r.Protocol != "" {
 		r.Accepted = true
 	}
 	head := stdout
@@ -77,6 +84,35 @@ func ParseOpenSSL(stdout, stderr string) OpenSSLResult {
 	}
 	r.PEM = uniquePEM(head)
 	return r
+}
+
+// realCipher is false for the placeholders s_client prints when no cipher
+// was agreed.
+func realCipher(c string) bool {
+	switch strings.ToUpper(strings.TrimSpace(c)) {
+	case "", "(NONE)", "NONE", "0000":
+		return false
+	}
+	return true
+}
+
+// STARTTLSRefused reports s_client output where the server did not offer
+// STARTTLS, so the session stays plaintext.
+func STARTTLSRefused(stdout, stderr string) bool {
+	low := strings.ToLower(stdout + "\n" + stderr)
+	for _, m := range []string{
+		"didn't find starttls",
+		"starttls not supported",
+		"starttls failed",
+		"starttls negotiation failed",
+		"server does not support starttls",
+		"mysql server does not support ssl",
+	} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func afterColon(s string) string {
@@ -164,7 +200,7 @@ func opensslMissing(err error) bool {
 func connectArgs(t Target, extra ...string) []string {
 	args := []string{
 		"s_client",
-		"-connect", fmt.Sprintf("%s:%d", t.Host, t.Port),
+		"-connect", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)),
 		"-showcerts",
 	}
 	if t.SNI != "" {
@@ -174,7 +210,22 @@ func connectArgs(t Target, extra ...string) []string {
 	}
 	if t.StartTLS != "" {
 		args = append(args, "-starttls", t.StartTLS)
+		if t.StartTLS == "smtp" {
+			if name := ehloName(); name != "" {
+				args = append(args, "-name", name)
+			}
+		}
 	}
 	args = append(args, extra...)
 	return args
+}
+
+// ehloName is the EHLO name from PQCHECK_EHLO. Empty keeps the s_client
+// default (mail.example.com), so the local hostname is not sent.
+func ehloName() string {
+	v := strings.TrimSpace(os.Getenv("PQCHECK_EHLO"))
+	if v == "" || strings.ContainsAny(v, " \t\r\n") || strings.HasPrefix(v, "-") {
+		return ""
+	}
+	return v
 }

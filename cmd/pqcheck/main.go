@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jverhoeks/postquantum/internal/command"
@@ -26,13 +28,12 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	ctx := context.Background()
-	if opt.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opt.Timeout*4)
-		defer cancel()
-	}
+	// --timeout bounds each network step (dial, handshake, legacy try,
+	// cloud call). There is no whole-run deadline, so many targets or
+	// listeners all get probed. Ctrl-C stops the run.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code, err := dispatch(ctx, opt, rest)
+	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if code == 0 {
@@ -399,7 +400,7 @@ Targets:
   mongodb://host  mssql://host  mqtts://host  host  host:443
   host:22 is rejected. Use ssh://host.
 
-Scores are pq, elliptic, rsa, or old. Old protocols, and a service that still
+Scores are pq-hybrid, pq-pure, elliptic, rsa, or old. Old protocols, and a service that still
 accepts them, are alarms even when the live handshake is modern.
 A new P-256 CA is refused. Public ACM, load balancers, API Gateway, and
 CloudFront cannot present an ML-DSA certificate yet. Private CA, KMS, and

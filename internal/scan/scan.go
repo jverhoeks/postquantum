@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -151,6 +152,8 @@ func parseKeygen(line string) (bits int, fp, comment, typ string, ok bool) {
 
 // ClientSSH reports what this OpenSSH client offers.
 func ClientSSH(ctx context.Context) (map[string]string, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	ver, _ := exec.CommandContext(ctx, "ssh", "-V").CombinedOutput()
 	g, err := exec.CommandContext(ctx, "ssh", "-G", "-F", "/dev/null", "example.invalid").Output()
 	if err != nil && len(g) == 0 {
@@ -231,6 +234,8 @@ func OrderNote(cfg map[string]string) (level, detail, action string) {
 
 // Listeners returns TCP listen sockets from lsof.
 func Listeners(ctx context.Context) ([]model.Listener, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN")
 	out, err := cmd.Output()
 	if err != nil {
@@ -393,7 +398,7 @@ func CertFiles(paths []string) ([]model.CertRecord, []string, error) {
 	now := time.Now()
 	var out []model.CertRecord
 	for _, f := range files {
-		body, err := os.ReadFile(f)
+		body, err := readSmall(f, maxCertFile)
 		if err != nil {
 			notes = append(notes, f+": "+err.Error())
 			continue
@@ -428,6 +433,8 @@ func looksPrivate(b []byte) bool {
 // TrustStore reads the OpenSSL bundle and, on macOS, the system root keychain.
 // PEM is kept for P-256 roots. Other roots keep the subject, curve, and fingerprint.
 func TrustStore(ctx context.Context, opensslBin string) ([]model.CertRecord, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var notes []string
 	var blobs []namedBlob
 	if pem, path, err := opensslBundle(ctx, opensslBin); err == nil && len(pem) > 0 {
@@ -501,6 +508,8 @@ func securityRoots(ctx context.Context) ([]byte, error) {
 
 // SSHD reads sshd -T when it can, and host public keys under /etc/ssh.
 func SSHD(ctx context.Context) (map[string]string, []model.SSHKey, []string) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var notes []string
 	cfg := map[string]string{}
 	out, err := exec.CommandContext(ctx, "sshd", "-T").Output()
@@ -602,4 +611,27 @@ func clip(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+// maxCertFile skips files that cannot be a certificate bundle, so a scan of
+// a config tree does not read a large log or archive into memory.
+const maxCertFile = 8 << 20
+
+func readSmall(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	if st.Size() > max {
+		return nil, fmt.Errorf("larger than %d bytes, skipped", max)
+	}
+	return io.ReadAll(io.LimitReader(f, max+1))
 }

@@ -57,18 +57,56 @@ mqtts://host          host                 host:443
 
 `probe` negotiates the modern handshake, then asks whether the peer still accepts TLS 1.0, TLS 1.1, or a TLS 1.2 SHA-1 cipher. SSH records the server's offered algorithms. An offered `ssh-rsa` host key is an alarm even when the negotiated key is Ed25519.
 
+### SMTP
+
+```
+pqcheck probe smtp://smtp.example.com          # STARTTLS on 587 (submission)
+pqcheck probe smtp://mx.example.com:25         # STARTTLS on 25 (MX, server to server)
+pqcheck probe smtps://smtp.example.com         # implicit TLS on 465
+pqcheck probe mx.example.com:25                # a bare port 25 or 587 is also STARTTLS
+```
+
+`smtp://` sends EHLO, asks for STARTTLS, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that does not offer STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
+
+The EHLO name is OpenSSL's default `mail.example.com`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that. Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
+
+`imap://`, `pop3://`, `ldap://`, `ftp://`, `postgres://` and `mysql://` use the same STARTTLS path. `imaps://`, `pop3s://` and `ldaps://` are implicit TLS.
+
+Example, 5 December 2026: `smtp://smtp.gmail.com` negotiates `X25519MLKEM768` on TLS 1.3 (`pq-hybrid`), and is an alarm because port 587 still accepts TLS 1.0 with `ECDHE-ECDSA-AES128-SHA`.
+
+### SSH
+
+```
+pqcheck probe ssh://github.com
+pqcheck probe ssh://bastion.example:2222
+pqcheck ssh [DIR]                              # your keys and ~/.ssh/config
+pqcheck server                                 # includes sshd -T and /etc/ssh host keys
+pqcheck gen ssh                                # a new ssh-mldsa44-ed25519 key
+```
+
+`ssh://host` runs the local `ssh -vv` far enough to read the server's key exchange offer and the negotiated algorithms, then stops before authentication. It passes `-F none`, so nothing from your `~/.ssh/config` is used: no `ProxyCommand`, no agent or X11 forwarding, no port forwards. It logs in as `pqcheck` with batch mode, so no password prompt appears. The host key is not compared with `known_hosts`. This is a scan, not a trust decision.
+
+The score uses the negotiated key exchange. `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are `pq-hybrid`. `curve25519-sha256` is `elliptic`. `diffie-hellman-group1-sha1` and `group14-sha1` are `old`. The probe also lists every algorithm the server offers. If it still offers `ssh-rsa` (SHA-1 signatures), SHA-1 key exchange, or CBC ciphers, the result is an alarm, even when the session itself negotiated something modern. A client that can be downgraded is not protected.
+
+`pqcheck ssh` grades each key in `~/.ssh` (or `DIR`) and the client's `KexAlgorithms`. Ed25519 is `elliptic` and not an alarm. RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
+
+Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` with an Ed25519 host key, and is an alarm because GitHub still offers `ssh-rsa`.
+
 ## Scores
 
 Each service with a certificate or an encrypted session gets one family:
 
 | Family | Meaning |
 | --- | --- |
-| pq | Hybrid or pure post-quantum key exchange, or an ML-DSA or SLH-DSA signature |
+| pq-hybrid | A post-quantum algorithm paired with a classical one: `X25519MLKEM768`, `SecP256r1MLKEM768`, `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, an `ssh-mldsa44-ed25519` key, a composite ML-DSA certificate, or a PQ load balancer policy |
+| pq-pure | Post-quantum with no classical half: ML-KEM-1024 on its own (CNSA 2.0 policies), an ML-DSA or SLH-DSA certificate, or an ML-DSA or ML-KEM KMS key |
 | elliptic | X25519, P-256, P-384, P-521, Ed25519 |
 | rsa | RSA signatures or key exchange |
 | old | SSL, TLS before 1.2, SHA-1, DSA, CBC, 3DES, RC4, SSH `ssh-rsa`, DH group1 |
 
-Points run from 0 to 100. 80 and above is good. 36 to 79 is mixed. An alarm is capped at 35. The family stays the family of the negotiated session, so a hybrid handshake that still accepts TLS 1.0 is `pq` and an alarm.
+Points run from 0 to 100. 80 and above is good. 36 to 79 is mixed. An alarm is capped at 35. The family stays the family of the negotiated session, so a hybrid handshake that still accepts TLS 1.0 is `pq-hybrid` and an alarm.
+
+Hybrid key exchange scores 85 and pure ML-KEM key exchange scores 75. A hybrid stays safe if either half holds, which is why it is the default for TLS and SSH. Pure post-quantum is what CNSA 2.0 asks for, and it is the normal shape for signatures: an ML-DSA certificate or KMS key scores 90. The summary line counts the two families separately, for example `pq-hybrid 3  pq-pure 1`.
 
 Plain RSA and a modern elliptic curve are not alarms by themselves. A public CA key that is ECDSA P-256 and still valid on 15 March 2027 is an alarm. A leaf that expires before that date is a renewal warning. A private P-256 CA is a warning, not the Chrome interstitial. The tool refuses to create a new P-256 CA or key.
 
@@ -76,7 +114,7 @@ Plain RSA and a modern elliptic curve are not alarms by themselves. A public CA 
 
 Every command writes `pqcheck-data/<UTC time>-<command>.json` and appends `pqcheck-data/index.jsonl`. Override the directory with `--save-dir` or `PQCHECK_SAVE_DIR`. `--no-save` skips the file. `--json` prints the document on stdout and the path on stderr.
 
-The file keeps public certificate PEM, subject alternative names, validity, days remaining, the chain, fingerprints, the negotiated protocol, group, and cipher, what old cryptography was still accepted, scores, and actions. It refuses to save a document that contains a private key. Passphrases and URL userinfo are redacted.
+The file keeps public certificate PEM, subject alternative names, validity, days remaining, the chain, fingerprints, the negotiated protocol, group, and cipher, what old cryptography was still accepted, scores, and actions. It refuses to save a document that contains a private key. Passphrases and URL userinfo are redacted. The directory is created with mode `0700` and each file with mode `0600`.
 
 ## AWS certificates, checked 5 December 2026
 
@@ -121,7 +159,15 @@ The default SSH type is `mldsa44-ed25519` (OpenSSH 10.6, file `id_mldsa44_ed2551
 
 The default certificate algorithm is ML-DSA-65. CNSA 2.0 names ML-DSA-87. A leaf lasts 397 days and a CA lasts 3650 unless `--days` is set. Pass `--no-passphrase`, `--passphrase`, or set `PQCHECK_PASSPHRASE`. The private key is mode `0600`. `options.json` does not contain the passphrase.
 
+An encrypted key is encrypted in memory by `openssl pkey` before it reaches the disk. The passphrase goes to OpenSSL through an environment variable, never the command line. `--force` deletes the old key file and creates a new one, so an old file mode is not kept. `--name` is reduced to letters, digits, `.`, `_` and `-`, so it cannot leave `--out`. Signing with `--ca-cert` and `--ca-key` works with an encrypted CA key. OpenSSL 3.5 or later is needed for ML-DSA.
+
 Private PKI can use these certificates now. Do not install the CA into a public trust store. Public web servers still need a certificate a browser already trusts.
+
+## Network behaviour
+
+When a server sends an incomplete chain, `probe` follows the certificate's AIA "CA Issuers" URL, up to 6 fetches with 8 seconds each and 3 redirects, over http or https only, with no proxy. It refuses loopback, link-local (including the 169.254.169.254 metadata address), multicast, and unspecified addresses. Private ranges (10/8, 172.16/12, 192.168/16, fc00::/7, and 100.64/10) are refused unless `PQCHECK_AIA_PRIVATE=1` is set, which is for an internal CA whose AIA host is on the private network.
+
+A chain that verifies only against `--bundle` is treated as private PKI, never as public web, so the Chrome public CA rules do not apply to it. `--timeout` applies to each connection. There is no deadline for the whole run, so a long target list is not cut off. Ctrl-C stops the run.
 
 ## Exit codes
 

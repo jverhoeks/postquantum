@@ -134,8 +134,12 @@ func keyInfo(pub any) (alg, curve string, bits int, pq bool) {
 
 func familyOf(alg, curve string, pq bool, sig string) string {
 	u := strings.ToUpper(sig + " " + alg)
-	if pq || strings.Contains(u, "ML-DSA") || strings.Contains(u, "SLH-DSA") {
-		return "pq"
+	if pq || strings.Contains(u, "ML-DSA") || strings.Contains(u, "SLH-DSA") || strings.Contains(u, "MLDSA") {
+		// A composite signature pairs ML-DSA with a classical algorithm.
+		if strings.Contains(u, "ECDSA") || strings.Contains(u, "ED25519") || strings.Contains(u, "ED448") || strings.Contains(u, "RSA") || strings.Contains(u, "COMPOSITE") {
+			return "pq-hybrid"
+		}
+		return "pq-pure"
 	}
 	if strings.Contains(u, "DSA") && !strings.Contains(u, "ECD") {
 		return "old"

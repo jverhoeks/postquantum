@@ -105,21 +105,30 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 	res := ParseOpenSSL(stdout, stderr)
 	h := baseHandshake(t)
 	h.Mode = t.Mode
+	if !res.Accepted && t.StartTLS != "" && STARTTLSRefused(stdout, stderr) {
+		h.Protocol = "plaintext"
+		h.Score = score.PlainScore(t.Display, t.StartTLS, fmt.Sprintf("%s:%d", t.Host, t.Port),
+			fmt.Sprintf("The %s server did not offer STARTTLS. Traffic on this port stays plaintext.", strings.ToUpper(t.StartTLS)))
+		return h, nil
+	}
 	h.Protocol = res.Protocol
 	h.Cipher = res.Cipher
 	h.Group = res.Group
-	h.VerifyOK = res.VerifyOK
-	h.VerifyError = res.VerifyError
-	h.HostnameOK = res.VerifyOK && t.SNI != ""
-	h.PublicWeb = res.VerifyOK
 	if res.PEM != "" {
 		certs, perr := certinfo.ParsePEM([]byte(res.PEM))
-		if perr == nil {
+		if perr == nil && len(certs) > 0 {
 			fetched, more := fetchAIA(ctx, certs)
 			h.Fetched = fetched
 			certs = append(certs, more...)
 			h.Certs = records(certs, t.Display)
+			// Verify in Go, like the direct TLS path, so the hostname is
+			// really checked and a --bundle anchor is not counted as public.
+			h.VerifyOK, h.VerifyError, h.HostnameOK, h.Anchor, h.PublicWeb = verifyChain(certs, t, opt.Bundle)
 		}
+	}
+	if len(h.Certs) == 0 {
+		h.VerifyOK = false
+		h.VerifyError = firstNonEmpty(res.VerifyError, "no certificate")
 	}
 	if !res.Accepted {
 		msg := clip(stderr, 300)

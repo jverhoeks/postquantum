@@ -59,10 +59,10 @@ resource "aws_acmpca_certificate_authority" "ca" {
 	}
 	want := map[string]string{
 		"aws_lb_listener.web":                 "old:true",
-		"aws_lb_listener.pq":                  "pq:false",
+		"aws_lb_listener.pq":                  "pq-hybrid:false",
 		"azurerm_storage_account.sa":          "old:true",
-		"aws_kms_key.sign":                    "pq:false",
-		"aws_acmpca_certificate_authority.ca": "pq:false",
+		"aws_kms_key.sign":                    "pq-pure:false",
+		"aws_acmpca_certificate_authority.ca": "pq-pure:false",
 	}
 	for k, v := range want {
 		if got[k] != v {

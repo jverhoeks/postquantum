@@ -99,8 +99,12 @@ func probeSSH(ctx context.Context, t Target, timeout time.Duration) (model.Hands
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// -F none: the user's ssh config is not read, so a ProxyCommand,
+	// ProxyJump, or Match exec cannot run and every machine offers the
+	// same client defaults.
 	args := []string{
 		"-vv",
+		"-F", "none",
 		"-p", strconv.Itoa(t.Port),
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
@@ -112,7 +116,12 @@ func probeSSH(ctx context.Context, t Target, timeout time.Duration) (model.Hands
 		"-o", "IdentitiesOnly=yes",
 		"-o", "UpdateHostKeys=no",
 		"-o", "ConnectTimeout=" + strconv.Itoa(connectSeconds(timeout)),
+		"-o", "ForwardAgent=no",
+		"-o", "ForwardX11=no",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "CheckHostIP=no",
 		"-T",
+		"--",
 		"pqcheck@" + t.Host,
 	}
 	cmd := exec.CommandContext(cctx, "ssh", args...)

@@ -19,7 +19,7 @@ func TestCertRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Cert.Family != "pq" || !res.Cert.PQSignature {
+	if res.Cert.Family != "pq-pure" || !res.Cert.PQSignature {
 		t.Fatalf("%+v", res.Cert)
 	}
 	st, err := os.Stat(res.KeyPath)

@@ -13,7 +13,7 @@ func TestSessionPQGood(t *testing.T) {
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		Leaf: &leaf,
 	})
-	if s.Alarm || s.Family != "pq" || s.Band != "good" || s.Points < 80 {
+	if s.Alarm || s.Family != "pq-hybrid" || s.Band != "good" || s.Points < 80 {
 		t.Fatalf("got %+v", s)
 	}
 }
@@ -23,10 +23,10 @@ func TestAcceptsOldIsAlarm(t *testing.T) {
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		AcceptsOld: []string{"TLSv1.0", "AES128-SHA"},
 	})
-	if !s.Alarm || s.Band != "alarm" || s.Points > 35 || s.Family != "pq" {
+	if !s.Alarm || s.Band != "alarm" || s.Points > 35 || s.Family != "pq-hybrid" {
 		t.Fatalf("got %+v", s)
 	}
-	if !hasLabel(s.Labels, "old") || !hasLabel(s.Labels, "pq") {
+	if !hasLabel(s.Labels, "old") || !hasLabel(s.Labels, "pq-hybrid") {
 		t.Fatalf("labels %v", s.Labels)
 	}
 }
@@ -95,7 +95,7 @@ func TestPolicy2016AndPQ(t *testing.T) {
 		t.Fatalf("old %+v", old)
 	}
 	pq := PolicyScore("https", "terraform", "main.tf:2", "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09", "", "HTTPS")
-	if pq.Alarm || pq.Family != "pq" || pq.Band != "good" {
+	if pq.Alarm || pq.Family != "pq-hybrid" || pq.Band != "good" {
 		t.Fatalf("pq %+v", pq)
 	}
 	missing := PolicyScore("https", "terraform", "main.tf:3", "", "", "HTTPS")
@@ -117,11 +117,11 @@ func TestMinTLS(t *testing.T) {
 
 func TestKMSKeySpecs(t *testing.T) {
 	dsa := PolicyScore("k", "terraform", "a.tf:1", "", "ML_DSA_65", "")
-	if dsa.Alarm || dsa.Family != "pq" || dsa.Band != "good" {
+	if dsa.Alarm || dsa.Family != "pq-pure" || dsa.Band != "good" {
 		t.Fatalf("mldsa %+v", dsa)
 	}
 	kem := PolicyScore("k", "terraform", "a.tf:2", "", "ML_KEM_1024", "")
-	if kem.Alarm || kem.Family != "pq" {
+	if kem.Alarm || kem.Family != "pq-pure" {
 		t.Fatalf("kem %+v", kem)
 	}
 }
@@ -140,4 +140,35 @@ func hasLabel(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestPQSplit(t *testing.T) {
+	cases := []struct{ kex, family string }{
+		{"X25519MLKEM768", "pq-hybrid"},
+		{"mlkem768x25519-sha256", "pq-hybrid"},
+		{"sntrup761x25519-sha512", "pq-hybrid"},
+		{"SecP256r1MLKEM768", "pq-hybrid"},
+		{"MLKEM1024", "pq-pure"},
+		{"X25519", "elliptic"},
+	}
+	for _, c := range cases {
+		s := SessionScore(Session{Name: c.kex, Kind: "tls", Protocol: "TLSv1.3", Kex: c.kex})
+		if s.Family != c.family {
+			t.Errorf("%s family %q, want %q", c.kex, s.Family, c.family)
+		}
+	}
+	if f := SSHKeyScore("k", "x", "ssh-mldsa44-ed25519", 0, false).Family; f != "pq-hybrid" {
+		t.Errorf("ssh-mldsa44-ed25519 family %q", f)
+	}
+	cnsa := PolicyScore("p", "terraform", "a.tf:1", "TLS13-PQ-CNSA2", "", "HTTPS")
+	if cnsa.Family != "pq-pure" {
+		t.Errorf("CNSA policy family %q", cnsa.Family)
+	}
+	cert := CertScore(model.CertRecord{CommonName: "ca", PQSignature: true, Family: "pq-pure", SignatureAlgorithm: "ML-DSA-65", DaysValid: 365, DaysRemaining: 300}, false, time.Time{}, time.Time{})
+	if cert.Family != "pq-pure" || cert.Band != "good" {
+		t.Errorf("ML-DSA cert %+v", cert)
+	}
+	if !IsPQ("pq-hybrid") || !IsPQ("pq-pure") || IsPQ("pq") || IsPQ("elliptic") {
+		t.Error("IsPQ")
+	}
 }

@@ -19,7 +19,7 @@ func TestMLDSAAndP256(t *testing.T) {
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	pq := mint(t, "mldsa", now)
 	rec := From(pq, "test", "leaf", 0, now)
-	if rec.Family != "pq" || !rec.PQSignature || rec.PEM == "" || rec.SANs.DNS[0] != "mldsa.example" {
+	if rec.Family != "pq-pure" || !rec.PQSignature || rec.PEM == "" || rec.SANs.DNS[0] != "mldsa.example" {
 		t.Fatalf("%+v", rec)
 	}
 	if rec.DaysValid < 300 || rec.SHA256 == "" || rec.SPKISha256 == "" {
