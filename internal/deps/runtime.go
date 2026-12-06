@@ -11,6 +11,12 @@ func gradeRuntime(rt Runtime) []Result {
 		return gradeGo(rt)
 	case "node":
 		return []Result{gradeNode(rt)}
+	case "java":
+		return []Result{gradeJava(rt)}
+	case "dotnet":
+		return []Result{gradeDotnet(rt)}
+	case "php":
+		return []Result{gradePHP(rt)}
 	}
 	return nil
 }
@@ -95,5 +101,71 @@ func gradeNode(rt Runtime) Result {
 	if major == 22 {
 		r.Detail += " The 22 line has no ML-KEM or ML-DSA APIs; those need 24.7.0."
 	}
+	return r
+}
+
+// gradeJava grades a JDK version. A pinned JDK (.java-version, .sdkmanrc)
+// is graded; a compile target (pom.xml, Gradle toolchain) is not the JDK
+// that runs the code, so it only gets the table.
+//
+// ML-KEM and ML-DSA APIs: 24, 25, 26, and the 21.0.13 and 17.0.21 backports.
+// Hybrid TLS (X25519MLKEM768 by default in SunJSSE): 25.0.5 and 27, not 26.
+func gradeJava(rt Runtime) Result {
+	r := Result{Eco: "java", Name: "jdk", Version: rt.Version, File: rt.File, Source: javaSource}
+	const table = "JDK 27 and 25.0.5+ offer X25519MLKEM768 in TLS by default; 24, 26, 21.0.13+ and 17.0.21+ have the ML-KEM and ML-DSA APIs but classical TLS."
+	from := " (" + rt.From + ")"
+	if rt.From != ".java-version" && rt.From != ".sdkmanrc" {
+		r.Level = "info"
+		r.Detail = "Java " + rt.Version + from + " is the compile target, not the JDK that runs the code. " + table
+		return r
+	}
+	v, _, _ := strings.Cut(rt.Version, "-")
+	v, _, _ = strings.Cut(v, "+")
+	if !strings.Contains(v, ".") {
+		v += ".999.999" // "21" means the newest 21.x
+	}
+	major, _ := strconv.Atoi(strings.SplitN(v, ".", 2)[0])
+	tls := major >= 27 || (major == 25 && compareVersions(v, "25.0.5") >= 0)
+	apis := major >= 24 || (major == 21 && compareVersions(v, "21.0.13") >= 0) || (major == 17 && compareVersions(v, "17.0.21") >= 0)
+	switch {
+	case tls:
+		r.Level = "ok"
+		r.Detail = "JDK " + rt.Version + from + ": ML-KEM and ML-DSA APIs, and X25519MLKEM768 in TLS by default."
+	case apis:
+		r.Level, r.Need = "watch", "25.0.5"
+		r.Detail = "JDK " + rt.Version + from + " has the ML-KEM and ML-DSA APIs, but its TLS stays classical. " + table
+	default:
+		r.Level, r.Need = "watch", "25.0.5"
+		r.Detail = "JDK " + rt.Version + from + " has no ML-KEM or ML-DSA. " + table
+	}
+	return r
+}
+
+// gradeDotnet grades a target framework or SDK. .NET 10 has MLKem, MLDsa
+// and SlhDsa, but whether they work, and whether SslStream offers hybrid
+// TLS, depends on the OS: OpenSSL 3.5+ on Linux, a Windows build with PQC.
+func gradeDotnet(rt Runtime) Result {
+	r := Result{Eco: "dotnet", Name: "dotnet", Version: rt.Version, File: rt.File, Source: dotnetSource}
+	from := " (" + rt.From + ")"
+	const os = " Each class reports IsSupported: it needs OpenSSL 3.5+ on Linux or a Windows build with PQC. SslStream hybrid TLS follows the OS, not the .NET version (off by default on Windows)."
+	if compareVersions(rt.Version, "10.0") < 0 {
+		r.Level, r.Need = "watch", "10.0"
+		r.Detail = ".NET " + rt.Version + from + " has no MLKem or MLDsa. Target net10.0, or add Microsoft.Bcl.Cryptography 10.0.0 (Windows only below net10.0)." + os
+		return r
+	}
+	r.Level = "ok"
+	r.Detail = ".NET " + rt.Version + from + ": MLKem, MLDsa, SlhDsa and CompositeMLDsa (10.0)."
+	if compareVersions(rt.Version, "11.0") >= 0 {
+		r.Detail += " CompositeMLKem (11.0, experimental)."
+	}
+	r.Detail += os
+	return r
+}
+
+// gradePHP reports the PHP floor. PHP has no PQ API of its own: TLS and
+// ML-DSA through openssl_sign follow the linked OpenSSL.
+func gradePHP(rt Runtime) Result {
+	r := Result{Eco: "php", Name: "php", Version: rt.Version, File: rt.File, Source: phpSource, Level: "info"}
+	r.Detail = "PHP " + rt.Version + " (" + rt.From + "). PHP has no ML-KEM or ML-DSA API; TLS offers X25519MLKEM768 when PHP is linked to OpenSSL 3.5+, and ML-DSA via openssl_sign needs PHP 8.4+ with OpenSSL 3.5+. A lockfile cannot show which OpenSSL is linked."
 	return r
 }

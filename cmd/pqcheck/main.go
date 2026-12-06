@@ -95,7 +95,7 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 		if len(args) > 1 {
 			path = args[1]
 		}
-		return command.Finish(command.Terraform(path), opt)
+		return command.Finish(command.Terraform(ctx, path), opt)
 	case "deps":
 		path := "."
 		if len(args) > 1 {
@@ -339,6 +339,8 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 			}
 		case a == "--strict":
 			opt.Strict = true
+		case a == "--hide-ok" || a == "--only-issues":
+			opt.HideOK = true
 		case a == "--no-save":
 			opt.NoSave = true
 		case a == "--public":
@@ -508,8 +510,8 @@ Usage:
   pqcheck ssh [DIR]
   pqcheck certs [PATH...]
   pqcheck roots [TARGET|FILE...]
-  pqcheck terraform [PATH]
-  pqcheck deps [PATH]   (go, npm, Python and Rust lockfiles)
+  pqcheck terraform [PATH|GIT-URL]
+  pqcheck deps [PATH|GIT-URL]   (Go, npm, Python, Rust, Java, .NET, PHP)
   pqcheck cloud status|aws|azure
   pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
   pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]
@@ -519,6 +521,7 @@ Global flags:
   --openssl PATH --bundle FILE --sni NAME --public --private
   --jobs 8 (probes at once)
   --color auto|always|never  --no-color  --plain (classic line format)
+  --hide-ok (leave compliant results out; the saved JSON keeps them)
 
 Targets:
   https://host  ssh://host  tls://host:port  smtp://host  smtps://host
@@ -532,6 +535,10 @@ accepts them, are alarms even when the live handshake is modern.
 A new P-256 CA is refused. Public ACM, load balancers, API Gateway, and
 CloudFront cannot present an ML-DSA certificate yet. Private CA, KMS, and
 IAM Roles Anywhere can.
+
+GIT-URL is https://, ssh://, git:// or user@host:path, with an optional
+#branch or #tag. deps and terraform fetch only the files they read, with
+the git binary and your usual git credentials, into a temporary directory.
 
 Every command writes pqcheck-data/<time>-<command>.json unless --no-save.
 The archive stores public certificates and findings. It refuses a private key.

@@ -41,8 +41,8 @@ pqcheck probe TARGET... [-f FILE|-]
 pqcheck ssh [DIR]
 pqcheck certs [PATH...]
 pqcheck roots [TARGET|FILE...]
-pqcheck terraform [PATH]
-pqcheck deps [PATH]
+pqcheck terraform [PATH|GIT-URL]
+pqcheck deps [PATH|GIT-URL]
 pqcheck cloud status|aws|azure
 pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
 pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]
@@ -50,7 +50,7 @@ pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-409
 
 `doctor` prints the provider list and the local SSH client. `workstation` adds user keys and local database clients. `server` looks at `sshd`, listeners, certificate directories, and database server settings. `scan` runs both. `cloud status` prints the capability list and does not call a cloud API.
 
-Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`, `--color auto|always|never`, `--no-color`, `--plain`.
+Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`, `--color auto|always|never`, `--no-color`, `--plain`, `--hide-ok`.
 
 ### Output
 
@@ -73,6 +73,60 @@ post-quantum ████████████████████ 2/2  p
 Needs attention
   ✗ ssh://b.example  Still accepts old cryptography: ssh-rsa.
 ```
+
+`pqcheck workstation` on a laptop with four demo keys and no ssh-agent:
+
+```
+pqcheck 0.1.0-dev · workstation · 2026-12-06 11:53 UTC
+~/.ssh
+
+ ◐ CLASSICAL CRYPTO IN USE   ◐ 5 watch  ✓ 1 ok  · 2 info
+post-quantum ░░░░░░░░░░░░░░░░░░░░ 0/5  elliptic 2 · rsa 2
+
+── SSH client ──────────────────────────────────────────────────────────────────────────────────────
+  · INFO  ssh
+          OpenSSH_10.6p1, OpenSSL 4.1.0 23 Oct 2026
+  ✓ OK    ssh
+          This ssh can use the hybrid signature ssh-mldsa44-ed25519.
+  ◐ WATCH algorithm order
+          Key exchange prefers a post-quantum algorithm (mlkem768x25519-sha256). ssh-mldsa44-ed25519
+          is offered after classical host keys, so a server with both keeps the classical key. Put
+          the hybrid name first, then the rest of the algorithms this ssh actually supports.
+
+── SSH keys ────────────────────────────────────────────────────────────────────────────────────────
+  ◐ WATCH ~/.ssh/ci_ecdsa.pub  ecdsa-sha2-nistp256 256  SHA256:3nnTi+RtQj5U9R0cNGmxGweIxUHT19wsfBqhYYHlMeM  elliptic  █████░░░░░  55
+          • ECDSA P-256 signature. Prefer ssh-mldsa44-ed25519 or a P-384 host key for anything new.
+  ◐ WATCH ~/.ssh/deploy_rsa.pub  ssh-rsa 2048  SHA256:FNizeRy4tDhXB8WaGt+nk6yfU94R8uyRSEox+EIgaEM  rsa       █████░░░░░  50
+          • RSA 2048 SSH key.
+  ◐ WATCH ~/.ssh/id_ed25519.pub  ssh-ed25519 256  SHA256:hMsjyroJGczxRNViexhockvCDni63U7evmQf8ee/USk  elliptic  ███████░░░  70
+          ! Ed25519 signature. Sound classical key. Quantum-vulnerable. Keep it beside a hybrid key.
+  ◐ WATCH ~/.ssh/legacy.pem (private key, no .pub)  PEM rsa 2048  SHA256:k6+C+e2JfstnGpc1N0PdiYTAGAAzE9JXvVwtEAxSvDE  rsa       █████░░░░░  50
+          • RSA 2048 SSH key.
+          • PEM private key with no .pub beside it, stored without a passphrase. Only its public
+            half was read. Contents are not shown.
+
+── SSH agent ───────────────────────────────────────────────────────────────────────────────────────
+  · INFO  agent
+          No ssh-agent found: SSH_AUTH_SOCK is not set and the ssh config names no IdentityAgent.
+          Name one with --agent secretive, --agent 1password or --agent PATH.
+
+── Keys to update ──────────────────────────────────────────────────────────────────────────────────
+  › Every SSH key without a post-quantum signature, worst first. ID is the start of the SHA-256
+    fingerprint. Replace RSA and old keys; keep Ed25519 beside a new hybrid key: pqcheck gen ssh
+  ID          Name        Key           Path
+  FNizeRy4tD  deploy_rsa  rsa 2048      ~/.ssh/deploy_rsa.pub
+  k6+C+e2Jfs  legacy.pem  PEM rsa 2048  ~/.ssh/legacy.pem
+  3nnTi+RtQj  ci_ecdsa    nistp256      ~/.ssh/ci_ecdsa.pub
+  hMsjyroJGc  id_ed25519  ed25519       ~/.ssh/id_ed25519.pub
+
+Next steps
+   1. List ssh-mldsa44-ed25519 before the classical host key algorithms. Keep Ed25519 in the list so
+      older servers still work.
+   2. Keep this Ed25519 key for older servers. Add a hybrid key beside it: pqcheck gen ssh --type
+      mldsa44-ed25519
+```
+
+Results that pass are shown as `✓ OK`. `--hide-ok` (or `--only-issues`) leaves them out of the terminal layout and the plain format, and prints how many it hid under the verdict. The verdict, the counts and the exit code still include them, and the saved JSON keeps every result.
 
 Colours follow `NO_COLOR` and `TERM=dumb`. When stdout is a pipe or a file, pqcheck prints the classic one-line-per-finding format, so scripts and `grep` keep working; `--plain` forces that format on a terminal. `--color=always` forces the terminal layout with colours, for example into `less -R`.
 
@@ -156,7 +210,7 @@ Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` 
 
 ### Dependencies
 
-`pqcheck deps [PATH]` walks a directory for lockfiles and grades the crypto libraries and runtimes pinned in them. It reads files only: nothing is installed, resolved or fetched.
+`pqcheck deps [PATH]` walks a directory for lockfiles and grades the crypto libraries and runtimes pinned in them. It reads files only: nothing is installed or resolved.
 
 | Ecosystem | Files read |
 |---|---|
@@ -164,6 +218,9 @@ Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` 
 | Node.js | `package-lock.json` (v1, v2, v3), `npm-shrinkwrap.json`, `package.json` `engines.node`, `.nvmrc`, `.node-version` |
 | Python | `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, pinned `name==version` lines in `requirements*.txt` |
 | Rust | `Cargo.lock` |
+| Java | `gradle.lockfile`, `pom.xml` (literal and `${property}` versions; a version from a parent POM or BOM is not seen), `build.gradle`, `build.gradle.kts`, `gradle/libs.versions.toml`, and the JDK from `.java-version`, `.sdkmanrc`, the Gradle toolchain or `maven.compiler.release` |
+| .NET | `packages.lock.json`, `PackageReference` in `*.csproj`, `*.fsproj`, `*.vbproj`, `Directory.Packages.props`, `Directory.Build.props`, the `TargetFramework`, and `global.json` |
+| PHP | `composer.lock` (and its `platform.php`), `composer.json` `require.php` or `config.platform.php` |
 
 `node_modules`, `vendor`, `.venv`, `venv`, `target`, `.git`, `__pycache__`, `.tox` and `~/Library` are skipped. Ctrl-C stops the walk.
 
@@ -174,9 +231,33 @@ Each library in the support table gets one of:
 - `info`: support depends on a backend (liboqs, the system OpenSSL), the library has no PQ support but is often pulled in by another package (ring, PyNaCl, node-forge), or the name is not the library people expect (`oqs` on PyPI is not Open Quantum Safe).
 - `warn`: a version below a security floor. Today this is only liboqs-python before 0.16.0.2 (GHSA-w696-4vrr-x6x3).
 
-The table covers Go (the toolchain, x/crypto, circl, liboqs-go), Python (cryptography, pyOpenSSL, liboqs-python, pqcrypto, kyber-py, dilithium-py, asyncssh, paramiko, pycryptodome, pycryptodomex, PyNaCl), npm (Node.js, @noble/post-quantum, mlkem, crystals-kyber, node-forge, ssh2, jose) and Rust (rustls, rustls-post-quantum, aws-lc-rs, ring, ml-kem, ml-dsa, slh-dsa, pqcrypto, oqs, russh, openssl, libcrux). Every row has a source link (a changelog or release list where there is one, otherwise the registry page) and was checked on 6 December 2026. A library not in the table is not graded.
+The first version that counts as post-quantum ready, checked on 6 December 2026:
+
+| Ecosystem | PQ ready from | No PQ (move off, or ignore if transitive) |
+|---|---|---|
+| Go | toolchain `go 1.24` (X25519MLKEM768 by default; 1.26 adds the SecP hybrids, 1.27 `crypto/mldsa`), x/crypto v0.38.0 (SSH mlkem768x25519), circl v1.5.0 | liboqs-go depends on the linked liboqs |
+| Python | cryptography 48.0.0, paramiko 5.1.0 and asyncssh 2.24.0 (both with cryptography 48), pycryptodome 4.2.0, liboqs-python 0.16.0.2 (a security floor), pqcrypto 0.3.0, kyber-py 1.0.1, dilithium-py 1.0.0 | PyNaCl, pycryptodomex (frozen 3.x line); pyOpenSSL follows the OpenSSL in cryptography |
+| Node.js | Node 24.7.0 (22.20.0 for hybrid TLS only), @noble/post-quantum 0.2.0, mlkem 2.3.0, jose 6.1.0 | crystals-kyber (replace), node-forge, ssh2 |
+| Rust | rustls 0.23.27 with aws-lc-rs, aws-lc-rs 1.12.0, rustls-post-quantum 0.2.0, russh 0.54.6, ml-kem 0.2.0, ml-dsa 0.1.0, slh-dsa 0.1.0, pqcrypto 0.18.0, oqs 0.10.0, libcrux-ml-kem, libcrux-ml-dsa; the openssl crate follows the system OpenSSL | ring, pqcrypto-kyber and pqcrypto-dilithium (replace) |
+| Java | JDK 27 or 25.0.5 (hybrid TLS by default; 24, 26, 21.0.13 and 17.0.21 have the ML-KEM and ML-DSA APIs only), bcprov-jdk18on 1.79, bcpkix-jdk18on 1.79, bctls-jdk18on 1.81, sshd-core 2.15.0, mwiede jsch 0.2.22, Corretto Crypto Provider 2.5.0 (ML-DSA), conscrypt 2.6.0, tink 1.21.0 | bcprov-jdk15on and bcpkix-jdk15on (frozen at 1.70) |
+| .NET | `net10.0` (MLKem, MLDsa, SlhDsa; needs OpenSSL 3.5+ or a Windows build with PQC), BouncyCastle.Cryptography 2.5.0 (2.7.0 for TLS), SSH.NET 2025.0.0, Microsoft.Bcl.Cryptography 10.0.0 (Windows only below net10.0) | Portable.BouncyCastle, BouncyCastle, BouncyCastle.NetCore, Renci.SshNet |
+| PHP | paragonie/sodium_compat 2.6.0 or 1.25.0, paragonie/pqcrypto_compat 0.1.0, web-token/jwt-framework 4.3.0 (needs PHP 8.4+ and OpenSSL 3.5+) | phpseclib, firebase/php-jwt, lcobucci/jwt |
+
+PHP has no PQ API of its own, and .NET's PQ classes and TLS depend on the OS, so for both the runtime row is `info` or a version floor, not a promise. A Java version in `pom.xml` or a Gradle toolchain is the compile target, not the JDK that runs the code, so only a pinned JDK (`.java-version`, `.sdkmanrc`) is graded. Every row in `internal/deps/rules.go` has a source link (a changelog or release list where there is one, otherwise the registry page). A library not in the table is not graded.
 
 A lockfile entry is not proof that the code uses the library. Only a `warn` changes the exit code, and only with `--strict`. "Dependencies to update" at the end lists every `watch` and `warn` with the version to move to.
+
+### Git repositories
+
+`deps` and `terraform` also take a git URL instead of a directory: `https://`, `ssh://`, `git://` or `git@host:owner/repo`, with an optional `#branch` or `#tag`.
+
+```
+pqcheck deps https://github.com/rustls/rustls
+pqcheck deps git@github.com:example/service.git#release-2.4
+pqcheck terraform https://github.com/example/infra#main
+```
+
+pqcheck runs the `git` binary, so your ssh keys and credential helpers work for private repositories. It makes a shallow clone of one branch with no blobs, then checks out only the files the command reads (lockfiles, or `*.tf`). The clone goes to a temporary directory that is deleted after the run, and the report names the commit it read. Hooks are off, symlinks are checked out as plain files, only the https, ssh and git transports are allowed, and git never prompts. A URL with a token in it is shown as `https://[redacted]@host/...`. A clone stops after 10 minutes.
 
 ## Scores
 
@@ -280,4 +361,4 @@ Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs th
 
 ## Layout
 
-`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. There are no third-party modules.
+`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. There are no third-party modules.

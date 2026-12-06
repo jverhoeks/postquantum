@@ -1,5 +1,7 @@
 package deps
 
+import "strings"
+
 // The PQ support table. Every row was checked on the AsOf date; Source is
 // the page to re-read when updating it (a changelog or release list where
 // one exists, otherwise the registry page). A library missing here is not graded: absent
@@ -35,7 +37,10 @@ type rule struct {
 	// Floor is a minimum version for a security fix, with its reason.
 	Floor, FloorWhy string
 	// Wrong flags a name that is not the library people expect.
-	Wrong  string
+	Wrong string
+	// Lines gives a different Need per major version, for a library that
+	// shipped the same support on two release lines.
+	Lines  map[string]string
 	Source string
 }
 
@@ -181,6 +186,81 @@ var rules = []rule{
 	{Eco: "cargo", Name: "libcrux-ml-dsa", Need: "0",
 		Steps:  []step{{"0", "formally verified ML-DSA"}},
 		Source: "https://crates.io/crates/libcrux-ml-dsa"},
+	// Java (Maven group:artifact). The JDK is graded separately.
+	{Eco: "maven", Name: "org.bouncycastle:bcprov-jdk18on", Need: "1.79",
+		Steps:  []step{{"1.72", "draft Kyber and Dilithium (BCPQC provider)"}, {"1.79", "final ML-KEM, ML-DSA and SLH-DSA"}},
+		Source: bcJavaSource},
+	{Eco: "maven", Name: "org.bouncycastle:bcprov-jdk15to18", Need: "1.79",
+		Steps:  []step{{"1.72", "draft Kyber and Dilithium (BCPQC provider)"}, {"1.79", "final ML-KEM, ML-DSA and SLH-DSA"}},
+		Source: bcJavaSource},
+	{Eco: "maven", Name: "org.bouncycastle:bcpkix-jdk18on", Need: "1.79",
+		Steps:  []step{{"1.79", "ML-KEM, ML-DSA and SLH-DSA OIDs and certificates"}, {"1.81", "CMS SignedData with ML-DSA"}},
+		Source: bcJavaSource},
+	{Eco: "maven", Name: "org.bouncycastle:bctls-jdk18on", Need: "1.81",
+		Steps: []step{{"1.78", "draft ML-KEM key exchange"}, {"1.81", "X25519MLKEM768 key exchange"}, {"1.82", "ML-DSA signature schemes"},
+			{"1.83", "SLH-DSA signature schemes"}, {"1.86", "SecP256r1MLKEM768 and SecP384r1MLKEM1024 in the default groups"}, {"1.87", "X25519MLKEM768 first in the default groups"}},
+		Source: bcJavaSource},
+	{Eco: "maven", Name: "org.bouncycastle:bcprov-jdk15on", NoPQ: "Frozen at 1.70 (2021), before ML-KEM and ML-DSA. Move to bcprov-jdk18on 1.79 or later.", Replace: true,
+		Source: "https://repo1.maven.org/maven2/org/bouncycastle/bcprov-jdk15on/maven-metadata.xml"},
+	{Eco: "maven", Name: "org.bouncycastle:bcpkix-jdk15on", NoPQ: "Frozen at 1.70 (2021), before ML-KEM and ML-DSA. Move to bcpkix-jdk18on 1.79 or later.", Replace: true,
+		Source: "https://repo1.maven.org/maven2/org/bouncycastle/bcpkix-jdk15on/maven-metadata.xml"},
+	{Eco: "maven", Name: "org.apache.sshd:sshd-core", Need: "2.15.0",
+		Steps: []step{{"2.13.0", "SSH key exchange sntrup761x25519-sha512@openssh.com"}, {"2.14.0", "sntrup761x25519-sha512"},
+			{"2.15.0", "SSH key exchange mlkem768x25519-sha256, mlkem768nistp256-sha256 and mlkem1024nistp384-sha384"}},
+		Backend: "Needs Bouncy Castle on the classpath.",
+		Source:  "https://github.com/apache/mina-sshd/blob/master/docs/changes/2.15.0.md"},
+	{Eco: "maven", Name: "com.github.mwiede:jsch", Need: "0.2.22",
+		Steps: []step{{"0.2.16", "SSH key exchange sntrup761x25519-sha512@openssh.com"}, {"0.2.22", "sntrup761x25519-sha512 and the mlkem SSH key exchanges"},
+			{"0.2.25", "mlkem key exchange on the JDK's own ML-KEM (JDK 24+)"}},
+		Source: "https://github.com/mwiede/jsch/blob/master/ChangeLog.md"},
+	{Eco: "maven", Name: "software.amazon.cryptools:AmazonCorrettoCryptoProvider", Need: "2.5.0",
+		Steps:   []step{{"2.5.0", "ML-DSA (AWS-LC)"}},
+		Backend: "No ML-KEM in a released version yet.",
+		Source:  "https://github.com/corretto/amazon-corretto-crypto-provider/blob/main/CHANGELOG.md"},
+	{Eco: "maven", Name: "org.conscrypt:conscrypt-openjdk-uber", Need: "2.6.0",
+		Steps:  []step{{"2.6.0", "ML-KEM, ML-DSA, SLH-DSA, X-Wing, and TLS with X25519MLKEM768"}, {"2.7.0", "X25519MLKEM768 in TLS by default"}},
+		Source: "https://github.com/google/conscrypt/releases"},
+	{Eco: "maven", Name: "com.google.crypto.tink:tink", Need: "1.21.0",
+		Steps:  []step{{"1.21.0", "ML-DSA"}, {"1.22.0", "ML-DSA-44 and SLH-DSA"}, {"1.24.0", "JWT with ML-DSA and composite ML-DSA"}},
+		Source: "https://github.com/tink-crypto/tink-java/releases"},
+
+	// .NET (NuGet ids, lower case). The target framework is graded separately.
+	{Eco: "nuget", Name: "bouncycastle.cryptography", Need: "2.5.0",
+		Steps:  []step{{"2.0.0", "draft Kyber, Dilithium and SPHINCS+"}, {"2.5.0", "final ML-KEM, ML-DSA and SLH-DSA"}, {"2.7.0", "TLS X25519MLKEM768 and ML-DSA and SLH-DSA signature schemes"}},
+		Source: "https://github.com/bcgit/bc-csharp/blob/master/crypto/ReleaseNotes.md"},
+	{Eco: "nuget", Name: "portable.bouncycastle", NoPQ: "Frozen at 1.9.0, before ML-KEM and ML-DSA. Move to BouncyCastle.Cryptography 2.5.0 or later.", Replace: true,
+		Source: "https://www.nuget.org/packages/Portable.BouncyCastle"},
+	{Eco: "nuget", Name: "bouncycastle", NoPQ: "Frozen at 1.8.9, before ML-KEM and ML-DSA. Move to BouncyCastle.Cryptography 2.5.0 or later.", Replace: true,
+		Source: "https://www.nuget.org/packages/BouncyCastle"},
+	{Eco: "nuget", Name: "bouncycastle.netcore", NoPQ: "An unofficial repack with draft Kyber and Dilithium only. Move to BouncyCastle.Cryptography 2.5.0 or later.", Replace: true,
+		Source: "https://www.nuget.org/packages/BouncyCastle.NetCore"},
+	{Eco: "nuget", Name: "ssh.net", Need: "2025.0.0",
+		Steps:  []step{{"2025.0.0", "SSH key exchange sntrup761x25519-sha512 and mlkem768x25519-sha256"}},
+		Source: "https://github.com/sshnet/SSH.NET/releases/tag/2025.0.0"},
+	{Eco: "nuget", Name: "renci.sshnet", NoPQ: "The old package id, last released as 1.0.0. Move to SSH.NET 2025.0.0 or later.", Replace: true,
+		Source: "https://www.nuget.org/packages/Renci.SshNet"},
+	{Eco: "nuget", Name: "microsoft.bcl.cryptography", Need: "10.0.0",
+		Steps:   []step{{"10.0.0", "MLKem, MLDsa, SlhDsa and CompositeMLDsa for targets below net10.0"}},
+		Backend: "Below net10.0 only the Windows CNG implementation ships: check IsSupported, and expect no PQ on Linux.",
+		Source:  "https://github.com/dotnet/runtime/blob/release/10.0/src/libraries/Microsoft.Bcl.Cryptography/src/PACKAGE.md"},
+
+	// PHP (Composer names). PHP itself has no PQ API.
+	{Eco: "composer", Name: "phpseclib/phpseclib", NoPQ: "No ML-KEM or sntrup761 SSH key exchange as of 3.0.59 and 4.0.4.",
+		Source: "https://github.com/phpseclib/phpseclib/blob/master/phpseclib/Net/SSH2.php"},
+	{Eco: "composer", Name: "paragonie/sodium_compat", Need: "2.6.0", Lines: map[string]string{"1": "1.25.0"},
+		Steps:  []step{{"1.25.0", "ML-KEM-768, X-Wing and ML-DSA-44 in pure PHP (1.x line)"}, {"2.6.0", "the same on the 2.x line"}, {"2.6.1", "ext-pqcrypto when it is loaded"}},
+		Source: "https://github.com/paragonie/sodium_compat/releases"},
+	{Eco: "composer", Name: "paragonie/pqcrypto_compat", Need: "0.1.0",
+		Steps:  []step{{"0.1.0", "ML-KEM, X-Wing and ML-DSA in pure PHP"}},
+		Source: "https://github.com/paragonie/pqcrypto_compat/releases"},
+	{Eco: "composer", Name: "web-token/jwt-framework", Need: "4.3.0",
+		Steps:   []step{{"4.3.0", "ML-DSA-44/65/87 and the AKP key type"}},
+		Backend: "Needs PHP 8.4+ linked to OpenSSL 3.5+ at run time.",
+		Source:  "https://github.com/web-token/jwt-framework/releases/tag/4.3.0"},
+	{Eco: "composer", Name: "firebase/php-jwt", NoPQ: "No ML-DSA as of 7.2.2.",
+		Source: "https://github.com/firebase/php-jwt/releases"},
+	{Eco: "composer", Name: "lcobucci/jwt", NoPQ: "No ML-DSA as of 5.7.0.",
+		Source: "https://github.com/lcobucci/jwt/releases"},
 }
 
 var ruleIndex = func() map[string]*rule {
@@ -193,13 +273,20 @@ var ruleIndex = func() map[string]*rule {
 }()
 
 func lookup(eco, name string) *rule {
-	if eco == "pypi" {
+	switch eco {
+	case "pypi":
 		name = normalizePy(name)
+	case "nuget", "composer":
+		name = strings.ToLower(name)
 	}
 	return ruleIndex[eco+" "+name]
 }
 
 const (
-	goSource   = "https://go.dev/doc/go1.24"
-	nodeSource = "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md"
+	goSource     = "https://go.dev/doc/go1.24"
+	nodeSource   = "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md"
+	bcJavaSource = "https://github.com/bcgit/bc-java/blob/main/docs/releasenotes.md"
+	javaSource   = "https://openjdk.org/jeps/527"
+	dotnetSource = "https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-10/libraries"
+	phpSource    = "https://github.com/openssl/openssl/blob/openssl-3.5/NEWS.md"
 )

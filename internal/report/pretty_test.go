@@ -182,3 +182,23 @@ func TestPadRowClips(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestHideOK(t *testing.T) {
+	run := &model.Run{Command: "x", Sections: []model.Section{
+		{Title: "Mixed", Findings: []model.Finding{{Level: "ok", Subject: "good-one"}, {Level: "watch", Subject: "old-one"}}},
+		{Title: "AllGood", Findings: []model.Finding{{Level: "ok", Subject: "fine"}}},
+		{Title: "NotesOnly", Notes: []string{"context"}},
+	}}
+	var b strings.Builder
+	WritePretty(&b, run, Style{HideOK: true, Width: 100})
+	out := b.String()
+	if strings.Contains(out, "good-one") || strings.Contains(out, "AllGood") || !strings.Contains(out, "old-one") || !strings.Contains(out, "NotesOnly") {
+		t.Fatalf("hide-ok output:\n%s", out)
+	}
+	if !strings.Contains(out, "2 ok hidden") || !strings.Contains(out, "2 ok") {
+		t.Fatalf("hidden count missing:\n%s", out)
+	}
+	if len(run.Sections[0].Findings) != 2 {
+		t.Fatal("HideOK changed the saved run")
+	}
+}

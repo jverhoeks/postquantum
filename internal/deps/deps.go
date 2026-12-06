@@ -131,6 +131,21 @@ func Scan(ctx context.Context, root string) (Report, error) {
 
 var errTooMany = errors.New("too many lockfiles")
 
+// Patterns are the file names Scan reads, as gitignore-style patterns for
+// a sparse checkout.
+func Patterns() []string {
+	return []string{
+		"go.mod", "package-lock.json", "npm-shrinkwrap.json", "package.json",
+		".nvmrc", ".node-version", "Cargo.lock", "poetry.lock", "uv.lock",
+		"pdm.lock", "Pipfile.lock", "requirements*.txt",
+		"composer.lock", "composer.json",
+		"packages.lock.json", "*.csproj", "*.fsproj", "*.vbproj",
+		"Directory.Packages.props", "Directory.Build.props", "global.json",
+		"gradle.lockfile", "pom.xml", "build.gradle", "build.gradle.kts",
+		"libs.versions.toml", ".java-version", ".sdkmanrc",
+	}
+}
+
 // kind names the parser for a file name, or "" to ignore the file.
 func kind(name string) string {
 	switch name {
@@ -148,6 +163,29 @@ func kind(name string) string {
 		return "pylock"
 	case "Pipfile.lock":
 		return "pipfile"
+	case "composer.lock":
+		return "composerlock"
+	case "composer.json":
+		return "composerjson"
+	case "packages.lock.json":
+		return "nugetlock"
+	case "Directory.Packages.props", "Directory.Build.props":
+		return "msbuild"
+	case "global.json":
+		return "globaljson"
+	case "gradle.lockfile":
+		return "gradlelock"
+	case "pom.xml":
+		return "pom"
+	case "build.gradle", "build.gradle.kts":
+		return "gradle"
+	case "libs.versions.toml":
+		return "catalog"
+	case ".java-version", ".sdkmanrc":
+		return "javaversion"
+	}
+	if strings.HasSuffix(name, ".csproj") || strings.HasSuffix(name, ".fsproj") || strings.HasSuffix(name, ".vbproj") {
+		return "msbuild"
 	}
 	if strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt") {
 		return "requirements"
@@ -173,6 +211,26 @@ func parseFile(name string, b []byte, rel string) (*Runtime, []Dep) {
 		return nil, parsePipfileLock(b, rel)
 	case "requirements":
 		return nil, parseRequirements(b, rel)
+	case "composerlock":
+		return parseComposerLock(b, rel)
+	case "composerjson":
+		return parseComposerJSON(b, rel), nil
+	case "nugetlock":
+		return parseNuGetLock(b, rel)
+	case "msbuild":
+		return parseMSBuild(b, rel)
+	case "globaljson":
+		return parseGlobalJSON(b, rel), nil
+	case "gradlelock":
+		return nil, parseGradleLock(b, rel)
+	case "pom":
+		return parsePOM(b, rel)
+	case "gradle":
+		return parseGradleBuild(b, rel)
+	case "catalog":
+		return nil, parseVersionCatalog(b, rel)
+	case "javaversion":
+		return parseJavaVersion(b, rel, name), nil
 	}
 	return nil, nil
 }
@@ -242,9 +300,13 @@ func grade(r *rule, d Dep, same []Dep) Result {
 		return res
 	}
 	has, next := stepsAt(r.Steps, d.Version)
-	if compareVersions(d.Version, r.Need) < 0 {
-		res.Level, res.Need = "watch", r.Need
-		res.Detail = "Upgrade to " + r.Need + " or later for " + stepText(r.Steps, r.Need) + "."
+	need := r.Need
+	if v, ok := r.Lines[strings.TrimPrefix(strings.SplitN(d.Version, ".", 2)[0], "v")]; ok {
+		need = v
+	}
+	if compareVersions(d.Version, need) < 0 {
+		res.Level, res.Need = "watch", need
+		res.Detail = "Upgrade to " + need + " or later for " + stepText(r.Steps, need) + "."
 		if has != "" {
 			res.Detail += " This version has: " + has + "."
 		}

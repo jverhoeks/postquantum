@@ -174,3 +174,25 @@ func padRow(cells []string, widths []int) string {
 	}
 	return strings.TrimRight(b.String(), " ")
 }
+
+// HideOK returns a copy of run without ok findings, for display. A section
+// left with notes but no findings is dropped; one that never had findings
+// keeps its notes. The saved record is not changed.
+func HideOK(run *model.Run) *model.Run {
+	out := *run
+	out.Sections = nil
+	for _, sec := range run.Sections {
+		var keep []model.Finding
+		for _, f := range sec.Findings {
+			if f.Level != "ok" {
+				keep = append(keep, f)
+			}
+		}
+		if len(sec.Findings) > 0 && len(keep) == 0 {
+			continue
+		}
+		sec.Findings = keep
+		out.Sections = append(out.Sections, sec)
+	}
+	return &out
+}

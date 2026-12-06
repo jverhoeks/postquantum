@@ -13,6 +13,8 @@ import (
 type Style struct {
 	Color bool // ANSI colours
 	Width int  // columns; 0 means 100
+	// HideOK leaves out ok findings. They still count in the verdict.
+	HideOK bool
 }
 
 const (
@@ -104,8 +106,14 @@ func WritePretty(w io.Writer, run *model.Run, st Style) {
 	}
 	p.line("")
 	p.verdict(counts)
+	if st.HideOK && counts["ok"] > 0 {
+		p.line("%s", p.c(dim, fmt.Sprintf("%d ok hidden (--hide-ok)", counts["ok"])))
+	}
 	p.readiness(run)
 
+	if st.HideOK {
+		run = HideOK(run)
+	}
 	for _, sec := range run.Sections {
 		p.line("")
 		rule := p.width - utf8.RuneCountInString(sec.Title) - 4
