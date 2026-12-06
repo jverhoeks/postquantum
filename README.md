@@ -390,3 +390,7 @@ Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs th
 ## Layout
 
 `cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. `internal/cloud` reads AWS with the AWS SDK for Go v2, the only third-party module.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
