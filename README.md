@@ -10,7 +10,7 @@ Capability statements below were checked on 5 December 2026.
 
 ## Install
 
-Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The AWS CLI and Azure CLI are used only by `cloud aws` and `cloud azure`.
+Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
 
 ```
 go install github.com/jverhoeks/postquantum/cmd/pqcheck@latest
@@ -316,7 +316,7 @@ Key exchange, which is not a certificate:
 
 ## AWS resources in a region
 
-`pqcheck cloud aws` reads the live resources in one region with the `aws` CLI and grades each one. It only calls `list`, `describe` and `get` operations. The region is `--region`, else `AWS_REGION`, else `AWS_DEFAULT_REGION`, else the region in the AWS CLI config for `--profile` (or `AWS_PROFILE`). Every call gets `--region` and `--output json`.
+`pqcheck cloud aws` reads the live resources in one region with the AWS SDK for Go and grades each one. No AWS CLI is needed. It only calls `List`, `Describe` and `Get` operations. Credentials come from the usual places: environment variables, `~/.aws/config` and `~/.aws/credentials`, SSO (`aws sso login`), and instance or container roles. A role that needs MFA asks for the code on the terminal. The region is `--region`, else `AWS_REGION`, else `AWS_DEFAULT_REGION`, else the region in `~/.aws/config` for `--profile` (or `AWS_PROFILE`). Every list call follows all pages.
 
 ```
 pqcheck cloud aws --region eu-west-1
@@ -339,7 +339,7 @@ pqcheck cloud aws --region eu-west-1 --hide-ok --json
 | `transfer` (`sftp`) | Transfer Family servers | The SSH key exchanges in the security policy. `TransferSecurityPolicy-2025-03` is pq-hybrid. `2018-11`, the CloudFormation default, is an alarm |
 | `opensearch` | Domains | `EnforceHTTPS` off or a TLS 1.0 policy is an alarm. A policy with `PQ` in the name is pq-hybrid |
 
-A service the credentials cannot read becomes one note ("access denied") and the run continues. Each service stops at 100 resources and says so. The VPN, KMS `ML_KEM_*` and newer API Gateway and OpenSearch values need a recent AWS CLI. An old CLI simply does not return them. Resource names and ARNs are printed in the report and saved in `pqcheck-data/`.
+A service the credentials cannot read becomes one note ("access denied") and the run continues. Each service stops at 100 resources and says so, and has three minutes before it gives up. Resource names and ARNs are printed in the report and saved in `pqcheck-data/`.
 
 ## Azure, same date
 
@@ -389,4 +389,4 @@ Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs th
 
 ## Layout
 
-`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. There are no third-party modules.
+`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. `internal/cloud` reads AWS with the AWS SDK for Go v2, the only third-party module.

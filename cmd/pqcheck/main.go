@@ -569,7 +569,8 @@ the git binary and your usual git credentials, into a temporary directory.
 cloud aws grades the live resources in one region: elbv2 (ALB/NLB listeners),
 elb (classic), acm, acm-pca, kms, s3, cloudfront (global), apigateway, rds
 (Aurora, RDS, DocumentDB), vpn, transfer, opensearch. The region is --region,
-else AWS_REGION, AWS_DEFAULT_REGION, then the AWS CLI config. Calls are read-only.
+else AWS_REGION, AWS_DEFAULT_REGION, then ~/.aws/config. It uses the AWS SDK
+and the usual credentials (env, profile, SSO, roles). Calls are read-only.
 
 Every command writes pqcheck-data/<time>-<command>.json unless --no-save.
 The archive stores public certificates and findings. It refuses a private key.

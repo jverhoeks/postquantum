@@ -2,11 +2,20 @@ package cloud
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/apigateway"
+	"github.com/aws/aws-sdk-go-v2/service/apigatewayv2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/opensearch"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
+	"github.com/aws/aws-sdk-go-v2/service/transfer"
 
 	"github.com/jverhoeks/postquantum/internal/model"
 	"github.com/jverhoeks/postquantum/internal/score"
@@ -43,79 +52,72 @@ func apiGatewayPolicy(name, where, policy string, v2 bool) model.Score {
 	return sc
 }
 
-func apiGateway(ctx context.Context, a awsCtx) ([]model.CloudResource, []string) {
+func apiGateway(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {
 	var notes []string
 	var out []model.CloudResource
-	if body, err := a.call(ctx, "apigateway", "get-domain-names"); err != nil {
-		notes = append(notes, errNote("apigateway", err))
-	} else {
-		var list struct {
-			Items []struct {
-				DomainName            string `json:"domainName"`
-				SecurityPolicy        string `json:"securityPolicy"`
-				EndpointAccessMode    string `json:"endpointAccessMode"`
-				EndpointConfiguration struct {
-					Types []string `json:"types"`
-				} `json:"endpointConfiguration"`
-			} `json:"items"`
+	dp := apigateway.NewGetDomainNamesPaginator(c.apigw, &apigateway.GetDomainNamesInput{Limit: aws.Int32(500)})
+	for dp.HasMorePages() {
+		page, err := dp.NextPage(ctx)
+		if err != nil {
+			notes = append(notes, errNote("apigateway", err))
+			break
 		}
-		if err := json.Unmarshal(body, &list); err != nil {
-			notes = append(notes, "apigateway: "+err.Error())
-		}
-		for _, d := range list.Items {
-			out = append(out, model.CloudResource{Kind: "apigateway-domain", ID: d.DomainName,
-				Attrs: map[string]string{"security_policy": d.SecurityPolicy, "endpoint": strings.Join(d.EndpointConfiguration.Types, ","), "access_mode": d.EndpointAccessMode},
-				Score: apiGatewayPolicy(d.DomainName, "apigateway domain", d.SecurityPolicy, false)})
-		}
-	}
-	if body, err := a.call(ctx, "apigateway", "get-rest-apis"); err == nil {
-		var list struct {
-			Items []struct {
-				ID             string `json:"id"`
-				Name           string `json:"name"`
-				SecurityPolicy string `json:"securityPolicy"`
-			} `json:"items"`
-		}
-		if json.Unmarshal(body, &list) == nil {
-			for _, r := range list.Items {
-				// Older APIs report no policy on the API itself; the
-				// custom domain carries it.
-				if r.SecurityPolicy == "" {
-					continue
-				}
-				out = append(out, model.CloudResource{Kind: "apigateway-rest-api", ID: r.Name + " (" + r.ID + ")",
-					Attrs: map[string]string{"security_policy": r.SecurityPolicy},
-					Score: apiGatewayPolicy(r.Name, "apigateway rest api "+r.ID, r.SecurityPolicy, false)})
-			}
-		}
-	}
-	if body, err := a.call(ctx, "apigatewayv2", "get-domain-names"); err != nil {
-		notes = append(notes, errNote("apigatewayv2", err))
-	} else {
-		var list struct {
-			Items []struct {
-				DomainName               string
-				DomainNameConfigurations []struct {
-					SecurityPolicy string
-					EndpointType   string
+		for _, d := range page.Items {
+			name, pol := aws.ToString(d.DomainName), string(d.SecurityPolicy)
+			var types []string
+			if d.EndpointConfiguration != nil {
+				for _, t := range d.EndpointConfiguration.Types {
+					types = append(types, string(t))
 				}
 			}
+			out = append(out, model.CloudResource{Kind: "apigateway-domain", ID: name,
+				Attrs: map[string]string{"security_policy": pol, "endpoint": strings.Join(types, ","), "access_mode": string(d.EndpointAccessMode)},
+				Score: apiGatewayPolicy(name, "apigateway domain", pol, false)})
 		}
-		if err := json.Unmarshal(body, &list); err != nil {
-			notes = append(notes, "apigatewayv2: "+err.Error())
+	}
+	rp := apigateway.NewGetRestApisPaginator(c.apigw, &apigateway.GetRestApisInput{Limit: aws.Int32(500)})
+	for rp.HasMorePages() {
+		page, err := rp.NextPage(ctx)
+		if err != nil {
+			break // the domain call already reported access problems
 		}
-		for _, d := range list.Items {
+		for _, r := range page.Items {
+			// Older APIs report no policy on the API itself; the custom
+			// domain carries it.
+			pol := string(r.SecurityPolicy)
+			if pol == "" {
+				continue
+			}
+			id, name := aws.ToString(r.Id), aws.ToString(r.Name)
+			out = append(out, model.CloudResource{Kind: "apigateway-rest-api", ID: name + " (" + id + ")",
+				Attrs: map[string]string{"security_policy": pol},
+				Score: apiGatewayPolicy(name, "apigateway rest api "+id, pol, false)})
+		}
+	}
+	var token *string
+	for {
+		page, err := c.apigw2.GetDomainNames(ctx, &apigatewayv2.GetDomainNamesInput{NextToken: token, MaxResults: aws.String("500")})
+		if err != nil {
+			notes = append(notes, errNote("apigatewayv2", err))
+			break
+		}
+		for _, d := range page.Items {
 			pol, ep := "", ""
-			for _, c := range d.DomainNameConfigurations {
-				pol, ep = c.SecurityPolicy, c.EndpointType
+			for _, dc := range d.DomainNameConfigurations {
+				pol, ep = string(dc.SecurityPolicy), string(dc.EndpointType)
 				if pol == "TLS_1_0" {
 					break
 				}
 			}
-			out = append(out, model.CloudResource{Kind: "apigatewayv2-domain", ID: d.DomainName,
+			name := aws.ToString(d.DomainName)
+			out = append(out, model.CloudResource{Kind: "apigatewayv2-domain", ID: name,
 				Attrs: map[string]string{"security_policy": pol, "endpoint": ep},
-				Score: apiGatewayPolicy(d.DomainName, "apigatewayv2 domain", pol, true)})
+				Score: apiGatewayPolicy(name, "apigatewayv2 domain", pol, true)})
 		}
+		if aws.ToString(page.NextToken) == "" || ctx.Err() != nil {
+			break
+		}
+		token = page.NextToken
 	}
 	return limit("apigateway", out, &notes), notes
 }
@@ -153,51 +155,36 @@ type dbTarget struct {
 	cluster                         bool
 }
 
-func rdsClusters(ctx context.Context, a awsCtx) ([]model.CloudResource, []string) {
+func rdsClusters(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {
 	var notes []string
 	var targets []dbTarget
-	if body, err := a.call(ctx, "rds", "describe-db-clusters"); err != nil {
-		notes = append(notes, errNote("rds clusters", err))
-	} else {
-		var list struct {
-			DBClusters []struct {
-				DBClusterIdentifier     string
-				Engine                  string
-				EngineVersion           string
-				DBClusterParameterGroup string
-			}
+	cp := rds.NewDescribeDBClustersPaginator(c.rds, &rds.DescribeDBClustersInput{})
+	for cp.HasMorePages() {
+		page, err := cp.NextPage(ctx)
+		if err != nil {
+			notes = append(notes, errNote("rds clusters", err))
+			break
 		}
-		if err := json.Unmarshal(body, &list); err != nil {
-			notes = append(notes, "rds clusters: "+err.Error())
-		}
-		for _, c := range list.DBClusters {
-			targets = append(targets, dbTarget{c.DBClusterIdentifier, c.Engine, c.EngineVersion, c.DBClusterParameterGroup, true})
+		for _, cl := range page.DBClusters {
+			targets = append(targets, dbTarget{aws.ToString(cl.DBClusterIdentifier), aws.ToString(cl.Engine), aws.ToString(cl.EngineVersion), aws.ToString(cl.DBClusterParameterGroup), true})
 		}
 	}
-	if body, err := a.call(ctx, "rds", "describe-db-instances"); err != nil {
-		notes = append(notes, errNote("rds instances", err))
-	} else {
-		var list struct {
-			DBInstances []struct {
-				DBInstanceIdentifier string
-				DBClusterIdentifier  string
-				Engine               string
-				EngineVersion        string
-				DBParameterGroups    []struct{ DBParameterGroupName string }
-			}
+	ip := rds.NewDescribeDBInstancesPaginator(c.rds, &rds.DescribeDBInstancesInput{})
+	for ip.HasMorePages() {
+		page, err := ip.NextPage(ctx)
+		if err != nil {
+			notes = append(notes, errNote("rds instances", err))
+			break
 		}
-		if err := json.Unmarshal(body, &list); err != nil {
-			notes = append(notes, "rds instances: "+err.Error())
-		}
-		for _, i := range list.DBInstances {
-			if i.DBClusterIdentifier != "" {
+		for _, i := range page.DBInstances {
+			if aws.ToString(i.DBClusterIdentifier) != "" {
 				continue // graded with its cluster
 			}
 			pg := ""
 			if len(i.DBParameterGroups) > 0 {
-				pg = i.DBParameterGroups[0].DBParameterGroupName
+				pg = aws.ToString(i.DBParameterGroups[0].DBParameterGroupName)
 			}
-			targets = append(targets, dbTarget{i.DBInstanceIdentifier, i.Engine, i.EngineVersion, pg, false})
+			targets = append(targets, dbTarget{aws.ToString(i.DBInstanceIdentifier), aws.ToString(i.Engine), aws.ToString(i.EngineVersion), pg, false})
 		}
 	}
 	targets = limit("rds", targets, &notes)
@@ -212,19 +199,9 @@ func rdsClusters(ctx context.Context, a awsCtx) ([]model.CloudResource, []string
 		if ok {
 			return v, nil
 		}
-		args := []string{"rds", "describe-db-parameters", "--db-parameter-group-name", t.paramGroup}
-		if t.cluster {
-			args = []string{"rds", "describe-db-cluster-parameters", "--db-cluster-parameter-group-name", t.paramGroup}
-		}
-		args = append(args, "--query", "Parameters[?ParameterName=='ssl_groups']")
-		b, err := a.call(ctx, args...)
+		v, err := readSSLGroups(ctx, c.rds, t)
 		if err != nil {
 			return "", err
-		}
-		var rows []struct{ ParameterValue string }
-		_ = json.Unmarshal(b, &rows)
-		if len(rows) > 0 {
-			v = rows[0].ParameterValue
 		}
 		mu.Lock()
 		groups[key] = v
@@ -283,6 +260,42 @@ func rdsClusters(ctx context.Context, a awsCtx) ([]model.CloudResource, []string
 	return out, notes
 }
 
+// readSSLGroups pages through a parameter group until it finds ssl_groups.
+func readSSLGroups(ctx context.Context, c rdsAPI, t dbTarget) (string, error) {
+	find := func(ps []rdstypes.Parameter) (string, bool) {
+		for _, p := range ps {
+			if aws.ToString(p.ParameterName) == "ssl_groups" {
+				return aws.ToString(p.ParameterValue), true
+			}
+		}
+		return "", false
+	}
+	if t.cluster {
+		p := rds.NewDescribeDBClusterParametersPaginator(c, &rds.DescribeDBClusterParametersInput{DBClusterParameterGroupName: aws.String(t.paramGroup)})
+		for p.HasMorePages() {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				return "", err
+			}
+			if v, ok := find(page.Parameters); ok {
+				return v, nil
+			}
+		}
+		return "", nil
+	}
+	p := rds.NewDescribeDBParametersPaginator(c, &rds.DescribeDBParametersInput{DBParameterGroupName: aws.String(t.paramGroup)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return "", err
+		}
+		if v, ok := find(page.Parameters); ok {
+			return v, nil
+		}
+	}
+	return "", nil
+}
+
 func dbAuto(t dbTarget, need, detail string, points int) model.Score {
 	ok, known := versionAtLeast(t.version, need)
 	if !known {
@@ -303,59 +316,40 @@ func dbUpgrade(t dbTarget, need string) model.Score {
 		[]string{"Plan an upgrade to " + need + " or later."})
 }
 
-func vpnConnections(ctx context.Context, a awsCtx) ([]model.CloudResource, []string) {
-	body, err := a.call(ctx, "ec2", "describe-vpn-connections")
+func vpnConnections(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {
+	// DescribeVpnConnections is not paged; it returns every connection.
+	r, err := c.ec2.DescribeVpnConnections(ctx, &ec2.DescribeVpnConnectionsInput{})
 	if err != nil {
 		return nil, []string{errNote("vpn", err)}
 	}
-	var list struct {
-		VpnConnections []struct {
-			VpnConnectionId string
-			State           string
-			Options         struct {
-				TunnelOptions []vpnTunnel
-			}
-		}
-	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, []string{"vpn: " + err.Error()}
-	}
 	var notes []string
 	var out []model.CloudResource
-	for _, c := range list.VpnConnections {
-		if c.State == "deleted" || c.State == "deleting" {
+	for _, v := range r.VpnConnections {
+		if v.State == ec2types.VpnStateDeleted || v.State == ec2types.VpnStateDeleting {
 			continue
 		}
-		sc := VPNScore(c.VpnConnectionId, c.Options.TunnelOptions)
-		out = append(out, model.CloudResource{Kind: "vpn-connection", ID: c.VpnConnectionId,
-			Attrs: map[string]string{"state": c.State, "tunnels": fmt.Sprint(len(c.Options.TunnelOptions))}, Score: sc})
+		var tunnels []ec2types.TunnelOption
+		if v.Options != nil {
+			tunnels = v.Options.TunnelOptions
+		}
+		id := aws.ToString(v.VpnConnectionId)
+		out = append(out, model.CloudResource{Kind: "vpn-connection", ID: id,
+			Attrs: map[string]string{"state": string(v.State), "tunnels": fmt.Sprint(len(tunnels))},
+			Score: VPNScore(id, tunnels)})
 	}
 	return limit("vpn", out, &notes), notes
 }
 
-type vpnKex struct {
-	AdditionalKeyExchangeRound int
-	KeyExchangeMethods         []struct{ Value json.Number }
-	Requirement                string
-}
-
-type vpnTunnel struct {
-	OutsideIpAddress             string
-	IkeVersions                  []struct{ Value string }
-	Phase1AdditionalKeyExchanges []vpnKex
-	Phase2AdditionalKeyExchanges []vpnKex
-}
-
 // mlkem reports whether a round list offers ML-KEM (IANA 35, 36, 37), and
 // whether every such round is required rather than optional.
-func mlkem(rounds []vpnKex) (has, required bool) {
+func mlkem(rounds []ec2types.VpnAdditionalKeyExchange) (has, required bool) {
 	required = true
 	for _, r := range rounds {
 		for _, m := range r.KeyExchangeMethods {
-			switch m.Value.String() {
-			case "35", "36", "37":
+			switch aws.ToInt32(m.Value) {
+			case 35, 36, 37:
 				has = true
-				if !strings.EqualFold(r.Requirement, "required") {
+				if !strings.EqualFold(string(r.Requirement), "required") {
 					required = false
 				}
 			}
@@ -365,7 +359,7 @@ func mlkem(rounds []vpnKex) (has, required bool) {
 }
 
 // VPNScore grades a Site-to-Site VPN connection from its tunnel options.
-func VPNScore(id string, tunnels []vpnTunnel) model.Score {
+func VPNScore(id string, tunnels []ec2types.TunnelOption) model.Score {
 	if len(tunnels) == 0 {
 		return score.Finish(id, "aws", "site-to-site vpn", "elliptic", 50, false, []string{"elliptic"},
 			[]string{"No tunnel options were returned. The defaults have no ML-KEM additional key exchange."},
@@ -375,7 +369,7 @@ func VPNScore(id string, tunnels []vpnTunnel) model.Score {
 	for _, t := range tunnels {
 		v1 := len(t.IkeVersions) == 0
 		for _, v := range t.IkeVersions {
-			if v.Value == "ikev1" {
+			if aws.ToString(v.Value) == "ikev1" {
 				v1 = true
 			}
 		}
@@ -420,63 +414,52 @@ func VPNScore(id string, tunnels []vpnTunnel) model.Score {
 	return score.Finish(id, "aws", "site-to-site vpn", family, points, false, []string{family}, reasons, actions)
 }
 
-func transferServers(ctx context.Context, a awsCtx) ([]model.CloudResource, []string) {
-	body, err := a.call(ctx, "transfer", "list-servers")
-	if err != nil {
-		return nil, []string{errNote("transfer", err)}
-	}
-	var list struct{ Servers []struct{ ServerId string } }
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, []string{"transfer: " + err.Error()}
+func transferServers(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {
+	var ids []string
+	p := transfer.NewListServersPaginator(c.transfer, &transfer.ListServersInput{})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, []string{errNote("transfer", err)}
+		}
+		for _, s := range page.Servers {
+			ids = append(ids, aws.ToString(s.ServerId))
+		}
 	}
 	var notes []string
-	ids := make([]string, 0, len(list.Servers))
-	for _, s := range list.Servers {
-		ids = append(ids, s.ServerId)
-	}
 	ids = limit("transfer", ids, &notes)
 	var mu sync.Mutex
 	kexs := map[string][]string{}
-	policyKex := func(p string) []string {
+	policyKex := func(name string) []string {
 		mu.Lock()
-		v, ok := kexs[p]
+		v, ok := kexs[name]
 		mu.Unlock()
-		if ok {
+		if ok || name == "" {
 			return v
 		}
-		b, err := a.call(ctx, "transfer", "describe-security-policy", "--security-policy-name", p)
-		if err == nil {
-			var d struct{ SecurityPolicy struct{ SshKexs []string } }
-			if json.Unmarshal(b, &d) == nil {
-				v = d.SecurityPolicy.SshKexs
-			}
+		d, err := c.transfer.DescribeSecurityPolicy(ctx, &transfer.DescribeSecurityPolicyInput{SecurityPolicyName: aws.String(name)})
+		if err == nil && d.SecurityPolicy != nil {
+			v = d.SecurityPolicy.SshKexs
 		}
 		mu.Lock()
-		kexs[p] = v
+		kexs[name] = v
 		mu.Unlock()
 		return v
 	}
 	out := parallel(ctx, ids, func(id string) (model.CloudResource, bool) {
-		b, err := a.call(ctx, "transfer", "describe-server", "--server-id", id)
-		if err != nil {
-			return model.CloudResource{}, false
-		}
-		var d struct {
-			Server struct {
-				SecurityPolicyName string
-				Protocols          []string
-				EndpointType       string
-				State              string
-			}
-		}
-		if json.Unmarshal(b, &d) != nil {
+		d, err := c.transfer.DescribeServer(ctx, &transfer.DescribeServerInput{ServerId: aws.String(id)})
+		if err != nil || d.Server == nil {
 			return model.CloudResource{}, false
 		}
 		s := d.Server
-		sc := TransferScore(id, s.SecurityPolicyName, s.Protocols, policyKex(s.SecurityPolicyName))
+		pol := aws.ToString(s.SecurityPolicyName)
+		var protos []string
+		for _, pr := range s.Protocols {
+			protos = append(protos, string(pr))
+		}
 		return model.CloudResource{Kind: "transfer-server", ID: id,
-			Attrs: map[string]string{"security_policy": s.SecurityPolicyName, "protocols": strings.Join(s.Protocols, ","), "endpoint": s.EndpointType, "state": s.State},
-			Score: sc}, true
+			Attrs: map[string]string{"security_policy": pol, "protocols": strings.Join(protos, ","), "endpoint": string(s.EndpointType), "state": string(s.State)},
+			Score: TransferScore(id, pol, protos, policyKex(pol))}, true
 	})
 	notes = append(notes, missed("transfer", len(ids)-len(out))...)
 	return out, notes
@@ -528,41 +511,30 @@ func TransferScore(id, policy string, protocols, kexs []string) model.Score {
 	}
 }
 
-func openSearch(ctx context.Context, a awsCtx) ([]model.CloudResource, []string) {
-	body, err := a.call(ctx, "opensearch", "list-domain-names")
+func openSearch(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {
+	// ListDomainNames is not paged; it returns every domain.
+	r, err := c.opensearch.ListDomainNames(ctx, &opensearch.ListDomainNamesInput{})
 	if err != nil {
 		return nil, []string{errNote("opensearch", err)}
 	}
-	var list struct{ DomainNames []struct{ DomainName string } }
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, []string{"opensearch: " + err.Error()}
-	}
 	var notes []string
 	var names []string
-	for _, d := range list.DomainNames {
-		names = append(names, d.DomainName)
+	for _, d := range r.DomainNames {
+		names = append(names, aws.ToString(d.DomainName))
 	}
 	names = limit("opensearch", names, &notes)
 	out := parallel(ctx, names, func(n string) (model.CloudResource, bool) {
-		b, err := a.call(ctx, "opensearch", "describe-domain", "--domain-name", n)
-		if err != nil {
+		d, err := c.opensearch.DescribeDomain(ctx, &opensearch.DescribeDomainInput{DomainName: aws.String(n)})
+		if err != nil || d.DomainStatus == nil {
 			return model.CloudResource{}, false
 		}
-		var d struct {
-			DomainStatus struct {
-				DomainEndpointOptions struct {
-					TLSSecurityPolicy string
-					EnforceHTTPS      bool
-				}
-			}
+		pol, https := "", false
+		if o := d.DomainStatus.DomainEndpointOptions; o != nil {
+			pol, https = string(o.TLSSecurityPolicy), aws.ToBool(o.EnforceHTTPS)
 		}
-		if json.Unmarshal(b, &d) != nil {
-			return model.CloudResource{}, false
-		}
-		o := d.DomainStatus.DomainEndpointOptions
 		return model.CloudResource{Kind: "opensearch-domain", ID: n,
-			Attrs: map[string]string{"tls_policy": o.TLSSecurityPolicy, "enforce_https": fmt.Sprint(o.EnforceHTTPS)},
-			Score: OpenSearchScore(n, o.TLSSecurityPolicy, o.EnforceHTTPS)}, true
+			Attrs: map[string]string{"tls_policy": pol, "enforce_https": fmt.Sprint(https)},
+			Score: OpenSearchScore(n, pol, https)}, true
 	})
 	notes = append(notes, missed("opensearch", len(names)-len(out))...)
 	return out, notes
