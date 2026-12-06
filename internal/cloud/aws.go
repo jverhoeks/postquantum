@@ -325,6 +325,9 @@ func acmCerts(ctx context.Context, c *awsClients) ([]model.CloudResource, []stri
 		if cert.Type == acmtypes.CertificateTypeAmazonIssued {
 			sc.Reasons = append(sc.Reasons, "ACM public certificates are not ML-DSA. Type is AMAZON_ISSUED.")
 		}
+		if a := acmCertAction(cert.Type, sc); a != "" {
+			sc.Actions = []string{a}
+		}
 		notAfter := ""
 		if cert.NotAfter != nil {
 			notAfter = cert.NotAfter.UTC().Format(time.RFC3339)
@@ -335,6 +338,27 @@ func acmCerts(ctx context.Context, c *awsClients) ([]model.CloudResource, []stri
 	})
 	notes = append(notes, missed("acm", len(certs)-len(out))...)
 	return out, notes
+}
+
+// acmCertAction replaces the generic key advice, which is written for
+// CA keys, with what the owner of an ACM certificate can actually do.
+// A post-quantum certificate keeps the advice it has.
+func acmCertAction(typ acmtypes.CertificateType, sc model.Score) string {
+	if sc.Family == "pq-pure" {
+		return ""
+	}
+	if sc.Alarm {
+		return "Replace this certificate. Its key is too short to trust."
+	}
+	switch typ {
+	case acmtypes.CertificateTypeAmazonIssued:
+		return "Nothing to change now. ACM cannot issue an ML-DSA public certificate and renews this one itself. Check again when public CAs issue post-quantum certificates."
+	case acmtypes.CertificateTypePrivate:
+		return "Issue it from an ML-DSA private CA in AWS Private CA to make it post-quantum."
+	case acmtypes.CertificateTypeImported:
+		return "ACM imports only RSA and ECDSA certificates. To get ML-DSA, issue it from an ML-DSA private CA instead."
+	}
+	return ""
 }
 
 func privateCAs(ctx context.Context, c *awsClients) ([]model.CloudResource, []string) {

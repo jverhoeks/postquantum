@@ -42,6 +42,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/transfer"
 	transfertypes "github.com/aws/aws-sdk-go-v2/service/transfer/types"
 	"github.com/aws/smithy-go"
+	"github.com/jverhoeks/postquantum/internal/model"
+	"github.com/jverhoeks/postquantum/internal/score"
 )
 
 // The fakes answer the SDK calls from canned values. A missing value is an
@@ -754,5 +756,29 @@ func TestVPNOptionalAndIKEv1(t *testing.T) {
 	tun.IkeVersions = ikev2()
 	if sc := VPNScore("v", []ec2types.TunnelOption{tun, tun}); sc.Points != 80 {
 		t.Errorf("optional PQ, ikev2 only = %d, want 80", sc.Points)
+	}
+}
+
+func TestACMCertAction(t *testing.T) {
+	rsa := score.PolicyScore("a", "aws", "arn", "", "RSA_2048", "")
+	cases := []struct {
+		typ  acmtypes.CertificateType
+		sc   model.Score
+		want string
+	}{
+		{acmtypes.CertificateTypeAmazonIssued, rsa, "Nothing to change now"},
+		{acmtypes.CertificateTypePrivate, rsa, "ML-DSA private CA"},
+		{acmtypes.CertificateTypeImported, rsa, "imports only RSA and ECDSA"},
+		{acmtypes.CertificateTypeImported, score.PolicyScore("a", "aws", "arn", "", "RSA_1024", ""), "too short"},
+		{acmtypes.CertificateTypePrivate, score.PolicyScore("a", "aws", "arn", "", "ML_DSA_65", ""), ""},
+	}
+	for _, c := range cases {
+		got := acmCertAction(c.typ, c.sc)
+		if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Errorf("%s %s: got %q, want %q", c.typ, c.sc.Family, got, c.want)
+		}
+		if strings.Contains(got, "CA keys") {
+			t.Errorf("certificate advice talks about CA keys: %q", got)
+		}
 	}
 }
