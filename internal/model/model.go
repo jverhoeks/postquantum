@@ -54,6 +54,18 @@ type Score struct {
 	Reasons []string `json:"reasons"`
 	Actions []string `json:"actions,omitempty"`
 	Where   string   `json:"where,omitempty"`
+	// Parts splits a live service's grade into key exchange, certificate
+	// or host key, and the old cryptography it still accepts.
+	Parts []Part `json:"parts,omitempty"`
+}
+
+// Part is one aspect of a live service's grade. State is pq (post-quantum),
+// ok (nothing old found), classical (works, but quantum-vulnerable), or
+// broken (old or invalid now).
+type Part struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // SANs is every subject alternative name on a certificate.
@@ -229,6 +241,7 @@ type Finding struct {
 	Name    string   `json:"name,omitempty"`
 	Points  int      `json:"points,omitempty"`
 	Reasons []string `json:"reasons,omitempty"`
+	Parts   []Part   `json:"parts,omitempty"`
 }
 
 // Section is a headed group of findings.

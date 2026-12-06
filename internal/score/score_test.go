@@ -25,7 +25,9 @@ func TestAcceptsOldIsAlarm(t *testing.T) {
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		AcceptsOld: []string{"TLSv1.0", "AES128-SHA"},
 	})
-	if !s.Alarm || s.Band != "alarm" || s.Points > 35 || s.Family != "pq-hybrid" {
+	// Only a downgrade risk: still an alarm, but the points keep the
+	// post-quantum key exchange visible (85 - 25 = 60).
+	if !s.Alarm || s.Band != "alarm" || s.Points != 60 || s.Family != "pq-hybrid" {
 		t.Fatalf("got %+v", s)
 	}
 	if !hasLabel(s.Labels, "old") || !hasLabel(s.Labels, "pq-hybrid") {
@@ -242,5 +244,73 @@ func TestClassicalAuthReason(t *testing.T) {
 	s = SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &leaf})
 	if hasText(s.Reasons, "proves its identity") {
 		t.Fatalf("auth reason on classical kex: %v", s.Reasons)
+	}
+}
+
+func partsOf(sc model.Score) map[string]model.Part {
+	m := map[string]model.Part{}
+	for _, p := range sc.Parts {
+		m[p.Name] = p
+	}
+	return m
+}
+
+// Server profiles with the expected verdict. The two downgradable servers
+// both fail, and the post-quantum one scores higher.
+func TestSessionProfiles(t *testing.T) {
+	p256 := model.CertRecord{CommonName: "www.example.com", PublicKeyAlgorithm: "ECDSA", Curve: "P-256", P256: true, Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA256", DaysValid: 90, DaysRemaining: 50}
+	rsa1024 := model.CertRecord{CommonName: "old.example.com", PublicKeyAlgorithm: "RSA", Bits: 1024, Family: "rsa", DaysValid: 365, DaysRemaining: 100}
+	cases := []struct {
+		name               string
+		s                  Session
+		alarm              bool
+		band               string
+		minPts, maxPts     int
+		kex, cert, oldPart string
+	}{
+		{"pq and clean", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256, LegacyChecked: true},
+			false, "good", 80, 100, "pq", "classical", "ok"},
+		{"pq but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256, LegacyChecked: true,
+			AcceptsOld: []string{"TLSv1.0", "AES128-SHA (RSA key exchange)"}, AcceptsTLS12: true},
+			true, "alarm", 60, 60, "pq", "classical", "broken"},
+		{"classical but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p256, LegacyChecked: true,
+			AcceptsOld: []string{"AES128-GCM-SHA256 (RSA key exchange)"}},
+			true, "alarm", 35, 35, "classical", "classical", "broken"},
+		{"classical, only TLS 1.2 left", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p256, LegacyChecked: true, AcceptsTLS12: true},
+			false, "mixed", 36, 79, "classical", "classical", "classical"},
+		{"negotiates TLS 1.0", Session{Kind: "tls", Protocol: "TLSv1.0", Kex: "X25519", Leaf: &p256, LegacyChecked: true, AcceptsOld: []string{"TLSv1.0"}},
+			true, "alarm", 0, 35, "broken", "classical", "broken"},
+		{"small RSA leaf", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &rsa1024, LegacyChecked: true},
+			true, "alarm", 0, 35, "pq", "broken", "ok"},
+		{"legacy not tried", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256},
+			false, "good", 80, 100, "pq", "classical", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.s.Name = "www.example.com"
+			sc := SessionScore(c.s)
+			if sc.Alarm != c.alarm || sc.Band != c.band || sc.Points < c.minPts || sc.Points > c.maxPts {
+				t.Fatalf("alarm %v band %s points %d, want %v %s %d..%d", sc.Alarm, sc.Band, sc.Points, c.alarm, c.band, c.minPts, c.maxPts)
+			}
+			parts := partsOf(sc)
+			if parts["key exchange"].State != c.kex || parts["certificate"].State != c.cert || parts["old crypto"].State != c.oldPart {
+				t.Fatalf("parts %+v", sc.Parts)
+			}
+		})
+	}
+}
+
+func TestSSHParts(t *testing.T) {
+	sc := SessionScore(Session{Name: "ssh://example.com", Kind: "ssh", Protocol: "SSH", Kex: "mlkem768x25519-sha256", HostKey: "ssh-ed25519", AcceptsOld: []string{"ssh-rsa"}})
+	parts := partsOf(sc)
+	if parts["key exchange"].State != "pq" || parts["host key"].State != "classical" || parts["old crypto"].State != "broken" {
+		t.Fatalf("parts %+v", sc.Parts)
+	}
+	if parts["key exchange"].Detail != "mlkem768x25519-sha256" {
+		t.Fatalf("SSH key exchange detail %q", parts["key exchange"].Detail)
+	}
+	clean := SessionScore(Session{Name: "ssh://example.com", Kind: "ssh", Protocol: "SSH", Kex: "mlkem768x25519-sha256", HostKey: "ssh-mldsa44-ed25519@openssh.com"})
+	if p := partsOf(clean); p["host key"].State != "pq" || p["old crypto"].State != "ok" {
+		t.Fatalf("parts %+v", clean.Parts)
 	}
 }

@@ -273,6 +273,14 @@ func (p pen) finding(f model.Finding) {
 		}
 		fam := p.c(familyColor[f.Code], fmt.Sprintf("%-9s", f.Code))
 		p.line("  %s %s%s%s %s %s", tag, p.c(bold, f.Name), strings.Repeat(" ", gap), fam, p.bar(f.Points, 10, l.color), p.c(l.color+bold, fmt.Sprintf("%3d", f.Points)))
+		for _, pt := range f.Parts {
+			pl := partLook(pt.State)
+			lead := indent + fmt.Sprintf("%-13s", pt.Name) + p.c(pl.color+bold, pl.icon) + " "
+			p.wrap(pt.Detail, lead, indent+strings.Repeat(" ", 15), pl.color)
+		}
+		if len(f.Parts) > 0 && len(f.Reasons) > 0 {
+			p.line("")
+		}
 		for _, r := range f.Reasons {
 			p.wrap(r, indent+p.bullet(reasonKind(r))+" ", indent+"  ", "")
 		}
@@ -406,4 +414,16 @@ func first(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// partLook is the icon and colour for a part state.
+func partLook(state string) levelLook {
+	switch state {
+	case "pq", "ok":
+		return levelLook{"✓", state, green}
+	case "broken":
+		return levelLook{"✗", state, red}
+	default:
+		return levelLook{"!", state, yellow}
+	}
 }

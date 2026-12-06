@@ -74,6 +74,9 @@ func Write(w io.Writer, run *model.Run) {
 		}
 		for _, f := range sec.Findings {
 			fmt.Fprintf(w, "%-5s %s\n", f.Level, f.Subject)
+			if len(f.Parts) > 0 {
+				fmt.Fprintf(w, "      %s\n", PartsLine(f.Parts))
+			}
 			if f.Detail != "" {
 				fmt.Fprintf(w, "      %s\n", f.Detail)
 			}
@@ -124,6 +127,7 @@ func Finding(s model.Score) model.Finding {
 		Name:    s.Name,
 		Points:  s.Points,
 		Reasons: s.Reasons,
+		Parts:   s.Parts,
 	}
 }
 
@@ -195,4 +199,18 @@ func HideOK(run *model.Run) *model.Run {
 		out.Sections = append(out.Sections, sec)
 	}
 	return &out
+}
+
+// PartsLine is the parts of a score on one line for the plain format, such
+// as "key exchange pq (X25519MLKEM768, TLSv1.3) · certificate classical (P-256)".
+func PartsLine(parts []model.Part) string {
+	var out []string
+	for _, pt := range parts {
+		item := pt.Name + " " + pt.State
+		if pt.Detail != "" {
+			item += " (" + pt.Detail + ")"
+		}
+		out = append(out, item)
+	}
+	return strings.Join(out, " · ")
 }
