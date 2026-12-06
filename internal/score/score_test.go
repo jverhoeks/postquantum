@@ -187,3 +187,60 @@ func TestPQGroupsAreInformational(t *testing.T) {
 		}
 	}
 }
+
+func hasText(list []string, sub string) bool {
+	for _, s := range list {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRSAKeyExchangeReason(t *testing.T) {
+	s := SessionScore(Session{
+		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
+		AcceptsOld: []string{"AES256-GCM-SHA384 (RSA key exchange)"},
+	})
+	if !s.Alarm || !hasText(s.Reasons, "no forward secrecy") || !hasText(s.Actions, "TLS_RSA_WITH_") {
+		t.Fatalf("got %+v", s)
+	}
+	s = SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", AcceptsOld: []string{"TLSv1.0"}})
+	if hasText(s.Reasons, "forward secrecy") {
+		t.Fatalf("forward secrecy reason without RSA key exchange: %v", s.Reasons)
+	}
+}
+
+// TLS 1.2 alongside 1.3 is worth a line, not an alarm or lost points.
+func TestAcceptsTLS12(t *testing.T) {
+	base := Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768"}
+	with := base
+	with.AcceptsTLS12 = true
+	a, b := SessionScore(base), SessionScore(with)
+	if b.Alarm || b.Points != a.Points || !hasText(b.Reasons, "TLS 1.2 cannot carry ML-KEM") {
+		t.Fatalf("got %+v", b)
+	}
+	if hasText(a.Reasons, "TLS 1.2") {
+		t.Fatalf("TLS 1.2 reason without the flag: %v", a.Reasons)
+	}
+}
+
+func TestClassicalAuthReason(t *testing.T) {
+	sans := make([]string, 30)
+	for i := range sans {
+		sans[i] = fmt.Sprintf("h%d.example", i)
+	}
+	leaf := model.CertRecord{CommonName: "www.example", PublicKeyAlgorithm: "RSA", Bits: 2048, Family: "rsa", SignatureAlgorithm: "SHA256-RSA", DaysValid: 90, DaysRemaining: 40, SANs: model.SANs{DNS: sans}}
+	s := SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &leaf})
+	if !hasText(s.Reasons, "classical RSA 2048 key") || !hasText(s.Reasons, "covers 30 names") {
+		t.Fatalf("reasons %v", s.Reasons)
+	}
+	if s.Alarm || s.Family != "pq-hybrid" {
+		t.Fatalf("got %+v", s)
+	}
+	// With classical key exchange the auth line would be noise.
+	s = SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &leaf})
+	if hasText(s.Reasons, "proves its identity") {
+		t.Fatalf("auth reason on classical kex: %v", s.Reasons)
+	}
+}

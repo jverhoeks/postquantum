@@ -482,8 +482,12 @@ func absorb(run *model.Run, h model.Handshake) {
 	for _, c := range h.Certs {
 		run.AddCert(c)
 	}
-	if len(h.Fetched) > 0 {
-		add(run, "Probes", "info", h.Target+" issuer", "Fetched "+strings.Join(h.Fetched, " "))
+	switch {
+	case len(h.MissingIssuers) > 0:
+		add(run, "Probes", "warn", h.Target+" chain", "The server does not send the intermediate "+strings.Join(h.MissingIssuers, ", ")+
+			". Browsers fill the gap, but many other clients (curl, Java, Go, OpenSSL-based tools) fail to verify. Serve the full chain, such as fullchain.pem.")
+	case len(h.Fetched) > 0 && !h.VerifyOK:
+		add(run, "Probes", "info", h.Target+" issuer", "Fetched "+strings.Join(h.Fetched, " ")+" and the chain still does not verify.")
 	}
 }
 

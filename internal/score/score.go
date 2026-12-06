@@ -30,9 +30,12 @@ type Session struct {
 	Chain      []model.CertRecord
 	PublicWeb  bool
 	AcceptsOld []string
-	PQGroups   []string // post-quantum groups accepted when offered alone
-	HostKey    string
-	Now        time.Time
+	// AcceptsTLS12 is set when the server also accepts TLS 1.2 after
+	// negotiating TLS 1.3.
+	AcceptsTLS12 bool
+	PQGroups     []string // post-quantum groups accepted when offered alone
+	HostKey      string
+	Now          time.Time
 }
 
 // Finish clamps an alarm into the bottom band and fills the band name.
@@ -105,6 +108,12 @@ func SessionScore(s Session) model.Score {
 			actions = append(actions, lac...)
 		}
 		_ = lp
+		if n := s.Leaf.SANs.Count(); n > 25 {
+			reasons = append(reasons, fmt.Sprintf("The leaf covers %d names with one key. A leak of that key exposes all of them, and every rotation touches them all.", n))
+		}
+		if IsPQ(family) && !IsPQ(lf) {
+			reasons = append(reasons, "Key exchange is post-quantum, but the server proves its identity with a classical "+keyLabel(*s.Leaf)+" key. Recorded traffic stays safe. Forging that identity needs a quantum computer at connection time, so this can wait for post-quantum certificates from the CA.")
+		}
 	}
 
 	for _, c := range s.Chain {
@@ -144,12 +153,36 @@ func SessionScore(s Session) model.Score {
 		labels = append(labels, "old")
 		reasons = append(reasons, "Still accepts old cryptography: "+strings.Join(s.AcceptsOld, ", ")+".")
 		actions = append(actions, "Turn off TLS 1.0, TLS 1.1, CBC and SHA-1 ciphers, and SSH SHA-1 / group1. A modern negotiation does not help clients that can be downgraded.")
+		for _, o := range s.AcceptsOld {
+			if strings.Contains(o, "RSA key exchange") {
+				reasons = append(reasons, "RSA key exchange has no forward secrecy. Anyone who records traffic and later gets the server's private key, by theft or by a quantum computer, can decrypt every recorded session.")
+				actions = append(actions, "Turn off the TLS_RSA_WITH_* cipher suites. Keep only ECDHE or hybrid ML-KEM key exchange.")
+				break
+			}
+		}
+	}
+
+	if s.AcceptsTLS12 {
+		reasons = append(reasons, "Also accepts TLS 1.2. TLS 1.2 cannot carry ML-KEM, so a client that stops at 1.2 gets classical key exchange only.")
+		actions = append(actions, "When every client supports TLS 1.3, stop accepting TLS 1.2.")
 	}
 
 	if family == "" {
 		family = "old"
 	}
 	return Finish(s.Name, s.Kind, s.Where, family, points, alarm, labels, reasons, actions)
+}
+
+// keyLabel names a certificate key for a sentence, such as "RSA 2048".
+func keyLabel(c model.CertRecord) string {
+	switch {
+	case c.Family == "rsa" && c.Bits > 0:
+		return fmt.Sprintf("RSA %d", c.Bits)
+	case c.Curve != "":
+		return c.Curve
+	default:
+		return c.PublicKeyAlgorithm
+	}
 }
 
 // CertScore grades a certificate with no live handshake.

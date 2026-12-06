@@ -113,6 +113,8 @@ type Handshake struct {
 	GroupTries     []GroupTry   `json:"group_tries,omitempty"`
 	PQGroups       []string     `json:"pq_groups,omitempty"`
 	Fetched        []string     `json:"fetched,omitempty"`
+	MissingIssuers []string     `json:"missing_issuers,omitempty"` // intermediates the server did not send
+	AcceptsTLS12   bool         `json:"accepts_tls12,omitempty"`   // also accepts TLS 1.2 when 1.3 was negotiated
 	ServerAlgos    []string     `json:"server_algos,omitempty"`
 	ClientAlgos    []string     `json:"client_algos,omitempty"`
 	RemoteSoftware string       `json:"remote_software,omitempty"`

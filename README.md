@@ -64,7 +64,9 @@ mx://domain
 
 `host:22` is rejected. Use `ssh://host`. An IP address is probed without SNI unless you pass `--sni`.
 
-`probe` negotiates the modern handshake, then asks whether the peer still accepts TLS 1.0, TLS 1.1, or a TLS 1.2 SHA-1 cipher. SSH records the server's offered algorithms. An offered `ssh-rsa` host key is an alarm even when the negotiated key is Ed25519.
+`probe` negotiates the modern handshake, then asks whether the peer still accepts TLS 1.0, TLS 1.1, a TLS 1.2 SHA-1 cipher, or static RSA key exchange (`TLS_RSA_WITH_AES_*_GCM`, `AES256-SHA256`). Static RSA key exchange is an alarm even with an AEAD cipher: it has no forward secrecy, so anyone who records the traffic and later gets the server key can decrypt it all. After a TLS 1.3 handshake it also asks for TLS 1.2. That is not an alarm, but the score says so, because TLS 1.2 cannot carry ML-KEM.
+
+The score also notes two things that do not lower it. When the key exchange is post-quantum but the certificate key is classical (RSA or ECDSA), it says that authentication is still quantum-vulnerable. That is less urgent, since forging an identity needs a quantum computer during the connection. When a leaf covers more than 25 names, it says how many share the one key. SSH records the server's offered algorithms. An offered `ssh-rsa` host key is an alarm even when the negotiated key is Ed25519.
 
 On TLS 1.3 it also offers each post-quantum group on its own: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768` and `MLKEM1024`. A group counts only when the server picks it. The list appears as a reason line and as `pq_groups` in `--json`. It is information: the family and points still come from the session a normal client negotiates. A server that accepts a PQ group but negotiates a classical one by default gets an action to put the PQ group first.
 
@@ -202,7 +204,7 @@ Private PKI can use these certificates now. Do not install the CA into a public 
 
 ## Network behaviour
 
-When a server sends an incomplete chain, `probe` follows the certificate's AIA "CA Issuers" URL, up to 6 fetches with 8 seconds each and 3 redirects, over http or https only, with no proxy. It refuses loopback, link-local (including the 169.254.169.254 metadata address), multicast, and unspecified addresses. Private ranges (10/8, 172.16/12, 192.168/16, fc00::/7, and 100.64/10) are refused unless `PQCHECK_AIA_PRIVATE=1` is set, which is for an internal CA whose AIA host is on the private network.
+`probe` first verifies the chain the server sent. Only when that fails does it follow the AIA URLs, so a server that sends its full chain causes no fetches. When the chain verifies only with an intermediate the server did not send, whether `probe` fetched it or the macOS verifier did, `probe` gives a warning that names the intermediate: browsers fill the gap, but curl, Java, Go and other clients do not. To fill the gap, `probe` follows the certificate's AIA "CA Issuers" URL, up to 6 fetches with 8 seconds each and 3 redirects, over http or https only, with no proxy. It refuses loopback, link-local (including the 169.254.169.254 metadata address), multicast, and unspecified addresses. Private ranges (10/8, 172.16/12, 192.168/16, fc00::/7, and 100.64/10) are refused unless `PQCHECK_AIA_PRIVATE=1` is set, which is for an internal CA whose AIA host is on the private network.
 
 A chain that verifies only against `--bundle` is treated as private PKI, never as public web, so the Chrome public CA rules do not apply to it. `--timeout` applies to each connection. There is no deadline for the whole run, so a long target list is not cut off. Ctrl-C stops the run.
 
@@ -221,7 +223,7 @@ make e2e            # TLS and SMTP probes against servers on 127.0.0.1
 make dist           # static binaries and SHA256SUMS in dist/
 ```
 
-`staticcheck` and `govulncheck` run through `go run` at pinned versions, so nothing needs installing. The end-to-end tests make a throwaway certificate and run Go TLS servers on 127.0.0.1, so they need no network. The ML-KEM ones need OpenSSL 3.5 or later: set `PQCHECK_OPENSSL=/opt/homebrew/bin/openssl` (or similar). They skip without it, unless `PQCHECK_REQUIRE_PQ=1`, which turns the skip into a failure. CI runs them on macOS with Homebrew OpenSSL. The legacy TLS 1.0 test also runs with LibreSSL.
+`staticcheck` and `govulncheck` run through `go run` at pinned versions, so nothing needs installing. The end-to-end tests make a throwaway certificate and run Go TLS servers on 127.0.0.1, so they need no network. The ML-KEM ones need OpenSSL 3.5 or later: set `PQCHECK_OPENSSL=/opt/homebrew/bin/openssl` (or similar). They skip without it, unless `PQCHECK_REQUIRE_PQ=1`, which turns the skip into a failure. CI runs them on macOS with Homebrew OpenSSL. The legacy TLS 1.0, RSA key exchange, and TLS 1.3-only tests also run with LibreSSL.
 
 Fuzz targets cover target parsing, `s_client` and `ssh -vv` output, SMTP and TDS replies, PEM and key files, ML-DSA seeds, and Terraform. A crash input found by the fuzzer is kept under `testdata/fuzz` as a regression test.
 

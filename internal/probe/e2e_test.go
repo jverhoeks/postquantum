@@ -13,6 +13,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -159,6 +160,9 @@ func TestE2EHybridServer(t *testing.T) {
 	if len(h.AcceptsOld) != 0 {
 		t.Fatalf("false legacy alarm: %v %+v", h.AcceptsOld, h.Legacy)
 	}
+	if !h.AcceptsTLS12 {
+		t.Fatalf("TLS 1.2 not detected: %+v", h.Legacy)
+	}
 	// The server allows exactly these two; a group it does not list must
 	// not be reported, which is the false-positive direction.
 	if want := []string{"X25519MLKEM768", "MLKEM1024"}; !slices.Equal(h.PQGroups, want) {
@@ -215,6 +219,90 @@ func TestE2ELegacyServer(t *testing.T) {
 	}
 	if !h.Score.Alarm {
 		t.Fatalf("TLS 1.0 is not an alarm: %+v", h.Score)
+	}
+}
+
+// rsaServerCert is serverCert with an RSA key, which static RSA key
+// exchange needs.
+func rsaServerCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "pqcheck rsa test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, bundle
+}
+
+// A server that takes TLS_RSA_WITH_AES_128_GCM_SHA256 has no forward
+// secrecy. The cipher is AEAD, so only the RSA key exchange try sees it.
+func TestE2ERSAKeyExchange(t *testing.T) {
+	bin := anyOpenSSL(t)
+	cert, bundle := rsaServerCert(t)
+	port := serve(t, tlsHandler(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
+		CipherSuites: []uint16{
+			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+		},
+	}))
+	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
+		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(h.AcceptsOld, "AES128-GCM-SHA256 (RSA key exchange)") {
+		t.Fatalf("accepts old %v, tries %+v", h.AcceptsOld, h.Legacy)
+	}
+	if !h.Score.Alarm || !hasAction(h.Score.Actions, "TLS_RSA_WITH_") {
+		t.Fatalf("no RSA key exchange alarm: %+v", h.Score)
+	}
+	// TLS 1.2 was the negotiated protocol, so it is not tried again.
+	if h.AcceptsTLS12 {
+		t.Fatal("TLS 1.2 flagged as extra on a TLS 1.2 server")
+	}
+}
+
+// A TLS 1.3-only server refuses the TLS 1.2 try.
+func TestE2ETLS13Only(t *testing.T) {
+	bin := anyOpenSSL(t)
+	cert, bundle := serverCert(t)
+	port := serve(t, tlsHandler(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	}))
+	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
+		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.AcceptsTLS12 || len(h.AcceptsOld) != 0 {
+		t.Fatalf("tls12=%v old=%v tries %+v", h.AcceptsTLS12, h.AcceptsOld, h.Legacy)
+	}
+	if n := len(h.Legacy); n != 5 {
+		t.Fatalf("%d legacy tries, want 5 with TLS 1.2", n)
 	}
 }
 

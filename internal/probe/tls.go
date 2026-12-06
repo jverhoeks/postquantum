@@ -54,13 +54,56 @@ func handshakeFromState(ctx context.Context, t Target, cs tls.ConnectionState, b
 	h.Protocol = tls.VersionName(cs.Version)
 	h.Cipher = tls.CipherSuiteName(cs.CipherSuite)
 	h.Group = cs.CurveID.String()
-	certs := append([]*x509.Certificate{}, cs.PeerCertificates...)
-	fetched, more := fetchAIA(ctx, certs)
-	h.Fetched = fetched
-	certs = append(certs, more...)
-	h.Certs = records(certs, t.Display)
-	h.VerifyOK, h.VerifyError, h.HostnameOK, h.Anchor, h.PublicWeb = verifyChain(certs, t, bundle)
+	settleChain(ctx, &h, cs.PeerCertificates, t, bundle)
 	return h, nil
+}
+
+// settleChain verifies the certificates the server sent. Missing issuers
+// are fetched through AIA only when that fails. The chain counts as
+// incomplete when it verifies only with intermediates the server did not
+// send, whether fetched here or by the platform verifier.
+func settleChain(ctx context.Context, h *model.Handshake, sent []*x509.Certificate, t Target, bundle string) {
+	certs := append([]*x509.Certificate{}, sent...)
+	v := verifyFull(certs, t, bundle)
+	if !v.ok && len(sent) > 0 {
+		fetched, more := fetchAIA(ctx, sent)
+		h.Fetched = fetched
+		if len(more) > 0 {
+			certs = append(certs, more...)
+			v = verifyFull(certs, t, bundle)
+		}
+	}
+	h.VerifyOK, h.VerifyError, h.HostnameOK, h.Anchor, h.PublicWeb = v.ok, v.verr, v.hostOK, v.anchor, v.public
+	if v.ok {
+		h.MissingIssuers = notSent(v.chain, sent)
+	}
+	h.Certs = records(certs, t.Display)
+}
+
+// notSent names the intermediates in a verified chain that the server did
+// not send. The leaf and the trust anchor are skipped.
+func notSent(chain, sent []*x509.Certificate) []string {
+	if len(chain) < 3 {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, c := range sent {
+		have[string(c.Raw)] = true
+	}
+	var out []string
+	for _, c := range chain[1 : len(chain)-1] {
+		if !have[string(c.Raw)] {
+			out = append(out, first(c.Subject.CommonName, c.Subject.String()))
+		}
+	}
+	return out
+}
+
+func first(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func baseHandshake(t Target) model.Handshake {
@@ -92,8 +135,19 @@ func records(certs []*x509.Certificate, source string) []model.CertRecord {
 // result counts as public. A chain that only verifies with --bundle is a
 // private PKI: ok is true and public is false.
 func verifyChain(certs []*x509.Certificate, t Target, bundle string) (ok bool, verr string, hostOK bool, anchor string, public bool) {
+	v := verifyFull(certs, t, bundle)
+	return v.ok, v.verr, v.hostOK, v.anchor, v.public
+}
+
+type verdict struct {
+	ok, hostOK, public bool
+	verr, anchor       string
+	chain              []*x509.Certificate // leaf first, anchor last
+}
+
+func verifyFull(certs []*x509.Certificate, t Target, bundle string) verdict {
 	if len(certs) == 0 {
-		return false, "no certificate", false, "", false
+		return verdict{verr: "no certificate"}
 	}
 	name := t.SNI
 	if name == "" {
@@ -107,35 +161,38 @@ func verifyChain(certs []*x509.Certificate, t Target, bundle string) (ok bool, v
 	if system == nil {
 		system = x509.NewCertPool()
 	}
-	ok, verr, hostOK, anchor = verifyWith(certs[0], system, inter, name)
-	if ok {
-		return ok, verr, hostOK, anchor, true
+	v := verifyWith(certs[0], system, inter, name)
+	if v.ok {
+		v.public = true
+		return v
 	}
 	if pool := loadBundle(bundle); pool != nil {
-		if bok, _, bhost, banchor := verifyWith(certs[0], pool, inter, name); bok {
-			return true, "", bhost, banchor, false
+		if b := verifyWith(certs[0], pool, inter, name); b.ok {
+			return b
 		}
 	}
-	return false, verr, false, "", false
+	return verdict{verr: v.verr}
 }
 
 // verifyWith verifies with the name, then without it so a name mismatch
 // still reports the anchor.
-func verifyWith(leaf *x509.Certificate, roots, inter *x509.CertPool, name string) (ok bool, verr string, hostOK bool, anchor string) {
+func verifyWith(leaf *x509.Certificate, roots, inter *x509.CertPool, name string) verdict {
 	opts := x509.VerifyOptions{Roots: roots, Intermediates: inter, DNSName: name}
 	chains, err := leaf.Verify(opts)
-	hostOK = err == nil
+	v := verdict{hostOK: err == nil}
 	if err != nil {
 		opts.DNSName = ""
 		chains, err = leaf.Verify(opts)
 		if err != nil {
-			return false, err.Error(), false, ""
+			return verdict{verr: err.Error()}
 		}
 	}
+	v.ok = true
 	if len(chains) > 0 && len(chains[0]) > 0 {
-		anchor = chains[0][len(chains[0])-1].Subject.String()
+		v.chain = chains[0]
+		v.anchor = chains[0][len(chains[0])-1].Subject.String()
 	}
-	return true, "", hostOK, anchor
+	return v
 }
 
 func loadBundle(path string) *x509.CertPool {
