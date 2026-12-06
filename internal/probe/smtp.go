@@ -84,9 +84,13 @@ func readSMTP(rd *bufio.Reader) (smtpReply, error) {
 		if len(line) < 3 || len(line) > 1000 {
 			return r, fmt.Errorf("malformed SMTP line %q", clip(line, 60))
 		}
-		code, err := strconv.Atoi(line[:3])
-		if err != nil {
-			return r, fmt.Errorf("malformed SMTP line %q", clip(line, 60))
+		// Exactly three digits: Atoi would also take "-10" or "+25".
+		code := 0
+		for _, c := range []byte(line[:3]) {
+			if c < '0' || c > '9' {
+				return r, fmt.Errorf("malformed SMTP line %q", clip(line, 60))
+			}
+			code = code*10 + int(c-'0')
 		}
 		r.Code = code
 		rest := ""

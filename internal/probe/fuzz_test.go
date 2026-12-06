@@ -73,6 +73,8 @@ func FuzzReadSMTP(f *testing.F) {
 	f.Add("250-" + strings.Repeat("x", 5000) + "\r\n")
 	f.Add(strings.Repeat("250-x\r\n", 150))
 	f.Add("25")
+	f.Add("-10 sign\r\n") // Atoi took this as code -10
+	f.Add("+25 sign\r\n")
 	f.Fuzz(func(t *testing.T, in string) {
 		rd := bufio.NewReaderSize(strings.NewReader(in), 1024)
 		r, err := readSMTP(rd)
