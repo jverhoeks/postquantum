@@ -4,7 +4,8 @@ package model
 
 import "time"
 
-const Version = "0.1.0"
+// Version is set at build time with -ldflags "-X github.com/jverhoeks/postquantum/internal/model.Version=v1.2.3".
+var Version = "0.1.0-dev"
 
 // Chrome stops trusting public CA keys that use ECDSA P-256 on this day.
 var ChromeP256Deadline = time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC)

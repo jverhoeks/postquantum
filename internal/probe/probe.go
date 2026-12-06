@@ -205,6 +205,12 @@ func legacy(ctx context.Context, t Target, opt Options) []model.LegacyTry {
 			out = append(out, model.LegacyTry{Name: tr.name, Error: "openssl is not installed"})
 			break
 		}
+		// LibreSSL has no security levels and rejects the whole cipher
+		// string, which would make every legacy try look refused.
+		if strings.Contains(stderr, "error setting cipher list") && strings.Contains(tr.cipher, ":@SECLEVEL=0") {
+			args = connectArgs(t, tr.flag, "-cipher", strings.TrimSuffix(tr.cipher, ":@SECLEVEL=0"))
+			stdout, stderr, _ = runOpenSSL(ctx, bin, args, each)
+		}
 		res := ParseOpenSSL(stdout, stderr)
 		ok := res.Accepted && versionMatches(tr.flag, res.Protocol)
 		item := model.LegacyTry{Name: tr.name, Accepted: ok, Protocol: res.Protocol, Cipher: res.Cipher}

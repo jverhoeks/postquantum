@@ -2,7 +2,6 @@
 package scan
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -33,7 +32,7 @@ func SSHKeys(dir string) ([]model.SSHKey, []string, error) {
 	}
 	st, err := os.Stat(dir)
 	if err != nil {
-		return nil, []string{dir + " is not present."}, nil
+		return nil, []string{DisplayPath(dir) + " is not present."}, nil
 	}
 	if !st.IsDir() {
 		return nil, nil, fmt.Errorf("%s is not a directory", dir)
@@ -60,94 +59,21 @@ func SSHKeys(dir string) ([]model.SSHKey, []string, error) {
 		notes = append(notes, n...)
 		keys = append(keys, got...)
 	}
+	got, n := privateOnlyKeys(dir, entries)
+	notes = append(notes, n...)
+	keys = append(keys, got...)
 	if cfg, err := os.ReadFile(filepath.Join(dir, "config")); err == nil {
 		if strings.Contains(string(cfg), "ssh-mldsa44-ed25519@openssh.com") {
-			notes = append(notes, dir+"/config still names ssh-mldsa44-ed25519@openssh.com. OpenSSH 10.6 removed that experimental name. A server that lists it will not start.")
+			notes = append(notes, DisplayPath(dir)+"/config still names ssh-mldsa44-ed25519@openssh.com. OpenSSH 10.6 removed that experimental name. A server that lists it will not start.")
 		}
 	}
 	return keys, notes, nil
 }
 
+// listPublic grades the public keys in one file. It never runs ssh-keygen
+// and never prints a line it cannot parse.
 func listPublic(path string) ([]model.SSHKey, []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh-keygen", "-l", "-f", path)
-	out, err := cmd.Output()
-	if err != nil {
-		return fallbackLines(path), []string{"ssh-keygen could not read " + path}
-	}
-	var keys []model.SSHKey
-	text, _ := os.ReadFile(path)
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		bits, fp, comment, typ, ok := parseKeygen(line)
-		if !ok {
-			continue
-		}
-		exp := strings.Contains(strings.ToLower(string(text)), "ssh-mldsa44-ed25519@openssh.com") || strings.Contains(typ, "@openssh.com")
-		k := model.SSHKey{
-			Path:         path,
-			Type:         typ,
-			Bits:         bits,
-			Fingerprint:  fp,
-			Comment:      comment,
-			Experimental: exp,
-			Cert:         strings.Contains(strings.ToLower(typ), "cert"),
-		}
-		k.Score = score.SSHKeyScore(typ+" "+fp, path, typ, bits, exp)
-		keys = append(keys, k)
-	}
-	return keys, nil
-}
-
-func fallbackLines(path string) []model.SSHKey {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var keys []model.SSHKey
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		typ := fields[0]
-		exp := strings.Contains(typ, "@openssh.com")
-		k := model.SSHKey{Path: path, Type: typ, Experimental: exp}
-		k.Score = score.SSHKeyScore(typ, path, typ, 0, exp)
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-func parseKeygen(line string) (bits int, fp, comment, typ string, ok bool) {
-	open := strings.LastIndex(line, "(")
-	close := strings.LastIndex(line, ")")
-	if open < 0 || close < open {
-		return 0, "", "", "", false
-	}
-	typ = line[open+1 : close]
-	head := strings.TrimSpace(line[:open])
-	fields := strings.Fields(head)
-	if len(fields) < 2 {
-		return 0, "", "", "", false
-	}
-	n, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0, "", "", "", false
-	}
-	fp = fields[1]
-	comment = strings.TrimSpace(strings.TrimPrefix(head, fields[0]+" "+fields[1]))
-	return n, fp, comment, typ, true
+	return readPublicKeys(path)
 }
 
 // ClientSSH reports what this OpenSSH client offers.

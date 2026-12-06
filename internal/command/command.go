@@ -219,6 +219,9 @@ func keys(run *model.Run, dir string) {
 		if strings.Contains(n, "@openssh.com") {
 			level = "fail"
 		}
+		if strings.Contains(n, "holds a private key") {
+			level = "warn"
+		}
 		add(run, "SSH keys", level, "keys", n)
 	}
 	if err != nil {

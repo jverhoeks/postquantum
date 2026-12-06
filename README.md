@@ -10,16 +10,24 @@ Capability statements below were checked on 5 December 2026.
 
 ## Install
 
-Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The AWS CLI and Azure CLI are used only by `cloud aws` and `cloud azure`.
+Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The AWS CLI and Azure CLI are used only by `cloud aws` and `cloud azure`.
 
 ```
 go install github.com/jverhoeks/postquantum/cmd/pqcheck@latest
 ```
 
+Or download a release binary for macOS or Linux (amd64 and arm64) from the [releases page](https://github.com/jverhoeks/postquantum/releases). Check it against `SHA256SUMS`:
+
+```
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar -xzf pqcheck-v*-darwin-arm64.tar.gz
+```
+
 From this tree:
 
 ```
-go build -o pqcheck ./cmd/pqcheck
+make build          # ./pqcheck, version from git describe
+pqcheck version
 ```
 
 ## Commands
@@ -81,7 +89,7 @@ pqcheck probe mx.example.com:25                # a bare port 25 or 587 is also S
 
 `smtp://` first reads the greeting and sends EHLO itself, then lets OpenSSL ask for STARTTLS, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that answers EHLO without STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. A server that refuses the session (a `554` greeting, or a rejected EHLO) is a warning, not a plaintext alarm, because OpenSSL prints the same "didn't find STARTTLS" for both. For the other STARTTLS protocols an unclear refusal is also a warning, with the `openssl s_client` command to check by hand. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
 
-The EHLO name is OpenSSL's default `mail.example.com`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that. Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
+The EHLO name is OpenSSL's default `mail.example.com`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that (this needs OpenSSL; LibreSSL's `s_client` has no `-name`). Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
 
 ```
 pqcheck probe mx://example.com                 # every MX host of the domain, on port 25
@@ -107,7 +115,15 @@ pqcheck gen ssh                                # a new ssh-mldsa44-ed25519 key
 
 The score uses the negotiated key exchange. `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are `pq-hybrid`. `curve25519-sha256` is `elliptic`. `diffie-hellman-group1-sha1` and `group14-sha1` are `old`. The probe also lists every algorithm the server offers. If it still offers `ssh-rsa` (SHA-1 signatures), SHA-1 key exchange, or CBC ciphers, the result is an alarm, even when the session itself negotiated something modern. A client that can be downgraded is not protected.
 
-`pqcheck ssh` grades each key in `~/.ssh` (or `DIR`) and the client's `KexAlgorithms`. Ed25519 is `elliptic` and not an alarm. RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
+`pqcheck ssh` grades each key in `~/.ssh` (or `DIR`) and the client's `KexAlgorithms`. It reads every `*.pub`, `authorized_keys` and `authorized_keys2`, plus private keys that have no `.pub` beside them. Each key is reported by file (and line, for `authorized_keys`), type, size and SHA-256 fingerprint, then the verdict:
+
+```
+watch ~/.ssh/id_ed25519.pub  ssh-ed25519 256  SHA256:...  elliptic 70 mixed
+watch ~/.ssh/authorized_keys:4  ssh-rsa 3072  SHA256:...  rsa 55 mixed
+watch ~/.ssh/svc.pub  PEM rsa 2048  SHA256:...  rsa 50 mixed
+```
+
+Keys are parsed in Go, not with `ssh-keygen`. Only the file and line, key type, size and fingerprint are printed. The key comment is kept in the JSON run file only. A line that is not a public key is counted ("2 line(s) are not OpenSSH public keys"), never echoed. A PEM `PUBLIC KEY` (for example a key-pair login to a database service) is graded and marked as not usable by ssh. A file named `.pub` that holds a private key is a `warn`, and its contents are not shown. For an OpenSSH private key with no `.pub`, only the public half in its unencrypted header is read, so no passphrase is needed. `authorized_keys` lines with options such as `from=` or `command=` are read too. Ed25519 is `elliptic` and not an alarm. RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
 
 Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` with an Ed25519 host key, and is an alarm because GitHub still offers `ssh-rsa`.
 
@@ -193,6 +209,23 @@ A chain that verifies only against `--bundle` is treated as private PKI, never a
 ## Exit codes
 
 `0` when nothing failed. A watch, including ordinary elliptic or RSA, stays `0`. `1` when a finding is `fail`. `--strict` also exits `1` on `warn`, including the platform gaps in `cloud status`. Usage and tool errors exit `2`.
+
+## Development
+
+```
+make check          # gofmt, go vet, staticcheck, go test -race
+make vuln           # govulncheck
+make cover          # coverage summary
+make fuzz           # every fuzz target, FUZZTIME=10s each
+make e2e            # TLS and SMTP probes against servers on 127.0.0.1
+make dist           # static binaries and SHA256SUMS in dist/
+```
+
+`staticcheck` and `govulncheck` run through `go run` at pinned versions, so nothing needs installing. The end-to-end tests make a throwaway certificate and run Go TLS servers on 127.0.0.1, so they need no network. The ML-KEM ones need OpenSSL 3.5 or later: set `PQCHECK_OPENSSL=/opt/homebrew/bin/openssl` (or similar). They skip without it, unless `PQCHECK_REQUIRE_PQ=1`, which turns the skip into a failure. CI runs them on macOS with Homebrew OpenSSL. The legacy TLS 1.0 test also runs with LibreSSL.
+
+Fuzz targets cover target parsing, `s_client` and `ssh -vv` output, SMTP and TDS replies, PEM and key files, ML-DSA seeds, and Terraform. A crash input found by the fuzzer is kept under `testdata/fuzz` as a regression test.
+
+Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs the checks, builds the four binaries with `make dist`, and attaches them with `SHA256SUMS`.
 
 ## Layout
 

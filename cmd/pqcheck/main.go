@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jverhoeks/postquantum/internal/command"
 	"github.com/jverhoeks/postquantum/internal/gen"
+	"github.com/jverhoeks/postquantum/internal/model"
 )
 
 func main() {
@@ -49,6 +51,9 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 	switch args[0] {
 	case "help", "-h", "--help":
 		usage()
+		return 0, nil
+	case "version", "--version":
+		fmt.Printf("pqcheck %s %s %s/%s\n", model.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0, nil
 	case "doctor":
 		return command.Finish(command.Doctor(ctx, opt), opt)
@@ -454,6 +459,7 @@ func usage() {
 
 Usage:
   pqcheck doctor
+  pqcheck version
   pqcheck workstation [ssh-dir]
   pqcheck server
   pqcheck scan

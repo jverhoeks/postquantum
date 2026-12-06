@@ -4,3 +4,5 @@
 *.test
 *.key
 /keys/
+/dist/
+coverage.out

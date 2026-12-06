@@ -44,7 +44,10 @@ func ParseOpenSSL(stdout, stderr string) OpenSSLResult {
 	text := stdout + "\n" + stderr
 	for _, line := range strings.Split(text, "\n") {
 		l := strings.TrimSpace(line)
-		low := strings.ToLower(l)
+		// asciiLower keeps byte offsets: strings.ToLower turns an invalid
+		// UTF-8 byte into a 3-byte rune, and indexes into low would then
+		// run past l. s_client output carries server-controlled text.
+		low := asciiLower(l)
 		switch {
 		case strings.HasPrefix(low, "protocol ") && strings.Contains(l, ":"):
 			r.Protocol = strings.TrimSpace(afterColon(l))
@@ -114,6 +117,16 @@ func STARTTLSRefused(stdout, stderr string) bool {
 		}
 	}
 	return false
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 func afterColon(s string) string {
@@ -204,10 +217,11 @@ func connectArgs(t Target, extra ...string) []string {
 		"-connect", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)),
 		"-showcerts",
 	}
+	// No -verify_ip for an IP target: the chain and name are verified in
+	// Go, and LibreSSL rejects the flag, which made every legacy and group
+	// try against an IP address fail.
 	if t.SNI != "" {
 		args = append(args, "-servername", t.SNI)
-	} else if ip := t.Host; ip != "" {
-		args = append(args, "-verify_ip", ip)
 	}
 	if t.StartTLS != "" {
 		args = append(args, "-starttls", t.StartTLS)

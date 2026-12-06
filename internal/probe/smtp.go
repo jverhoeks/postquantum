@@ -71,11 +71,16 @@ func smtpPreflight(ctx context.Context, host string, port int, timeout time.Dura
 func readSMTP(rd *bufio.Reader) (smtpReply, error) {
 	var r smtpReply
 	for i := 0; i < 100; i++ {
-		line, err := rd.ReadString('\n')
+		// ReadSlice stops at the bufio buffer size, so a line without a
+		// newline cannot grow without limit.
+		raw, err := rd.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			return r, fmt.Errorf("SMTP line longer than %d bytes", rd.Size())
+		}
 		if err != nil {
 			return r, err
 		}
-		line = strings.TrimRight(line, "\r\n")
+		line := strings.TrimRight(string(raw), "\r\n")
 		if len(line) < 3 || len(line) > 1000 {
 			return r, fmt.Errorf("malformed SMTP line %q", clip(line, 60))
 		}
