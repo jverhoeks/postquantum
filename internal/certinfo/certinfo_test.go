@@ -77,3 +77,25 @@ func mint(t *testing.T, kind string, now time.Time) *x509.Certificate {
 	}
 	return c
 }
+
+func TestFamilyOfMixedChains(t *testing.T) {
+	cases := []struct {
+		alg, curve string
+		keyPQ      bool
+		sig, want  string
+	}{
+		{"ML-DSA", "ML-DSA-65", true, "ML-DSA-65", "pq-pure"},
+		{"ML-DSA", "ML-DSA-44", true, "ECDSA-SHA384", "pq-pure"},            // ML-DSA key, EC CA
+		{"ECDSA", "P-384", false, "ML-DSA-65", "elliptic"},                  // EC key, ML-DSA CA
+		{"RSA", "", false, "ML-DSA-87", "rsa"},                              // RSA key, ML-DSA CA
+		{"ECDSA", "P-384", false, "MLDSA65-ECDSA-P384-SHA512", "pq-hybrid"}, // composite name
+		{"ECDSA", "P-256", false, "ECDSA-SHA256", "elliptic"},
+		{"RSA", "", false, "SHA1-RSA", "old"},
+		{"DSA", "", false, "DSA-SHA256", "old"},
+	}
+	for _, c := range cases {
+		if got := familyOf(c.alg, c.curve, c.keyPQ, c.sig); got != c.want {
+			t.Errorf("familyOf(%s %s, sig %s) = %s, want %s", c.alg, c.curve, c.sig, got, c.want)
+		}
+	}
+}

@@ -284,12 +284,12 @@ func certPoints(c model.CertRecord, standalone bool, now time.Time) (points int,
 		return 10, "old", true, detail, []string{"Replace the expired certificate."}
 	}
 	switch {
-	case c.PQSignature:
+	case IsPQ(c.Family):
 		family, points = c.Family, 90
-		if family != "pq-hybrid" {
-			family = "pq-pure"
+		detail = fmt.Sprintf("Post-quantum key %s, signed with %s, %s.", first(c.Curve, c.PublicKeyAlgorithm), c.SignatureAlgorithm, life)
+		if !c.PQSignature {
+			detail += " The issuer's signature is classical, so the chain is only as strong as that CA key."
 		}
-		detail = fmt.Sprintf("Post-quantum signature %s, %s.", c.SignatureAlgorithm, life)
 	case c.Family == "elliptic" && !c.P256:
 		family, points = "elliptic", 70
 		detail = fmt.Sprintf("Elliptic %s %s, %s.", c.Curve, c.SignatureAlgorithm, life)
@@ -317,6 +317,9 @@ func certPoints(c model.CertRecord, standalone bool, now time.Time) (points int,
 	default:
 		family, points = "elliptic", 50
 		detail = fmt.Sprintf("%s %s, %s.", c.PublicKeyAlgorithm, c.SignatureAlgorithm, life)
+	}
+	if c.PQSignature && !IsPQ(family) {
+		detail += " The issuer signed it with " + c.SignatureAlgorithm + ", but the certificate's own key is classical and quantum-vulnerable."
 	}
 	if !standalone && IsPQ(family) {
 		points = 90
@@ -555,4 +558,11 @@ func uniq(in []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func first(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

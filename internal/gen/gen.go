@@ -450,7 +450,13 @@ func parseSigner(pemBytes []byte) (crypto.Signer, error) {
 	if block == nil {
 		return nil, fmt.Errorf("no PEM private key")
 	}
-	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	der := block.Bytes
+	if seedOnly, ok, err := mldsaSeedOnly(der); err != nil {
+		return nil, err
+	} else if ok {
+		der = seedOnly
+	}
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		s, ok := k.(crypto.Signer)
 		if !ok {
 			return nil, fmt.Errorf("key does not sign")
@@ -469,10 +475,7 @@ func parseSigner(pemBytes []byte) (crypto.Signer, error) {
 // decryptKey turns an encrypted PKCS#8 PEM into plaintext PEM in memory.
 // Input and output go through openssl's stdin and stdout.
 func decryptKey(pemBytes []byte, pass, bin string) ([]byte, error) {
-	out, err := opensslPkey(bin, pemBytes, pass, "-passin", "env:PQCHECK_PASSPHRASE",
-		// OpenSSL writes ML-DSA keys as seed plus expanded key by default.
-		// Go reads the seed-only form.
-		"-provparam", "ml-dsa.output_formats=seed-only")
+	out, err := opensslPkey(bin, pemBytes, pass, "-passin", "env:PQCHECK_PASSPHRASE")
 	if err != nil {
 		return nil, fmt.Errorf("openssl could not decrypt the CA key: %w", err)
 	}

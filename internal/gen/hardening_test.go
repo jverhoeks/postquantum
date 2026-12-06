@@ -1,7 +1,11 @@
 package gen
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/x509"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,11 +57,14 @@ func opensslWithMLDSA(t *testing.T) string {
 		if p == "" {
 			continue
 		}
-		if _, err := os.Stat(p); err == nil {
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if exec.Command(p, "genpkey", "-algorithm", "ML-DSA-44").Run() == nil {
 			return p
 		}
 	}
-	t.Skip("openssl not found")
+	t.Skip("no openssl with ML-DSA support (3.5 or later)")
 	return ""
 }
 
@@ -90,5 +97,36 @@ func TestEncryptedCASignsLeaf(t *testing.T) {
 	}
 	if err := kids[0].CheckSignatureFrom(caCerts[0]); err != nil {
 		t.Fatalf("leaf not signed by encrypted CA: %v", err)
+	}
+}
+
+// OpenSSL 3.5 writes ML-DSA keys as seed plus expanded key. A CA key made
+// with openssl genpkey must still load for --ca-key, and the key rebuilt from
+// the seed must be the one OpenSSL made.
+func TestParseSignerOpenSSLMLDSA(t *testing.T) {
+	bin := opensslWithMLDSA(t)
+	for _, alg := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		keyPEM, err := exec.Command(bin, "genpkey", "-algorithm", alg).Output()
+		if err != nil {
+			t.Skipf("%s cannot generate %s: %v", bin, alg, err)
+		}
+		signer, err := parseSigner(keyPEM)
+		if err != nil {
+			t.Fatalf("%s: %v", alg, err)
+		}
+		cmd := exec.Command(bin, "pkey", "-pubout", "-outform", "DER")
+		cmd.Stdin = bytes.NewReader(keyPEM)
+		pubDER, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := x509.ParsePKIXPublicKey(pubDER)
+		if err != nil {
+			t.Fatalf("%s public key: %v", alg, err)
+		}
+		eq, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !eq.Equal(want) {
+			t.Fatalf("%s: key rebuilt from the seed does not match OpenSSL's public key", alg)
+		}
 	}
 }

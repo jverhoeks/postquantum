@@ -96,8 +96,9 @@ func realCipher(c string) bool {
 	return true
 }
 
-// STARTTLSRefused reports s_client output where the server did not offer
-// STARTTLS, so the session stays plaintext.
+// STARTTLSRefused reports s_client output where STARTTLS did not happen.
+// The generic "didn't find starttls" also appears when the server rejected
+// the session, so for SMTP the caller checks the EHLO reply itself first.
 func STARTTLSRefused(stdout, stderr string) bool {
 	low := strings.ToLower(stdout + "\n" + stderr)
 	for _, m := range []string{

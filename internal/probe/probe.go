@@ -93,6 +93,17 @@ func finishScore(h *model.Handshake, private bool) {
 }
 
 func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (model.Handshake, error) {
+	if t.StartTLS == "smtp" {
+		offers, err := smtpPreflight(ctx, t.Host, t.Port, opt.Timeout)
+		if err != nil {
+			h := baseHandshake(t)
+			h.Mode = t.Mode
+			return h, err
+		}
+		if !offers {
+			return plaintext(t, "The SMTP server answered EHLO without STARTTLS. Mail on this port stays plaintext."), nil
+		}
+	}
 	bin := Bin(opt.OpenSSL)
 	args := connectArgs(t)
 	if opt.Bundle != "" {
@@ -106,10 +117,18 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 	h := baseHandshake(t)
 	h.Mode = t.Mode
 	if !res.Accepted && t.StartTLS != "" && STARTTLSRefused(stdout, stderr) {
-		h.Protocol = "plaintext"
-		h.Score = score.PlainScore(t.Display, t.StartTLS, fmt.Sprintf("%s:%d", t.Host, t.Port),
-			fmt.Sprintf("The %s server did not offer STARTTLS. Traffic on this port stays plaintext.", strings.ToUpper(t.StartTLS)))
-		return h, nil
+		low := strings.ToLower(stdout + stderr)
+		if strings.Contains(low, "mysql server does not support ssl") {
+			return plaintext(t, "The MySQL server does not support TLS. Traffic on this port stays plaintext."), nil
+		}
+		if t.StartTLS == "smtp" {
+			// EHLO advertised STARTTLS, but the command failed.
+			return h, fmt.Errorf("the SMTP server advertised STARTTLS but the upgrade failed: %s", clip(stderr, 200))
+		}
+		// openssl prints the same text when the server lacks STARTTLS and
+		// when it rejected the session, so this is not proof of plaintext.
+		return h, fmt.Errorf("STARTTLS did not happen. The %s server either does not offer it or rejected the session. Check by hand: openssl s_client -starttls %s -connect %s",
+			strings.ToUpper(t.StartTLS), t.StartTLS, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
 	}
 	h.Protocol = res.Protocol
 	h.Cipher = res.Cipher
@@ -145,6 +164,14 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 		h.AcceptsOld = acceptedLegacy(h.Legacy)
 	}
 	return h, nil
+}
+
+func plaintext(t Target, detail string) model.Handshake {
+	h := baseHandshake(t)
+	h.Mode = t.Mode
+	h.Protocol = "plaintext"
+	h.Score = score.PlainScore(t.Display, t.StartTLS, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), detail)
+	return h
 }
 
 func legacy(ctx context.Context, t Target, opt Options) []model.LegacyTry {

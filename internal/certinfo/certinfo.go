@@ -24,12 +24,10 @@ func From(cert *x509.Certificate, source, role string, depth int, now time.Time)
 	if now.IsZero() {
 		now = time.Now()
 	}
-	alg, curve, bits, pq := keyInfo(cert.PublicKey)
+	alg, curve, bits, keyPQ := keyInfo(cert.PublicKey)
 	sig := cert.SignatureAlgorithm.String()
-	if strings.Contains(strings.ToUpper(sig), "ML-DSA") || strings.Contains(strings.ToUpper(sig), "SLH-DSA") {
-		pq = true
-	}
-	family := familyOf(alg, curve, pq, sig)
+	pq := pqName(sig)
+	family := familyOf(alg, curve, keyPQ, sig)
 	p256 := curve == "P-256" || strings.EqualFold(curve, "prime256v1")
 	sans := model.SANs{
 		DNS:   append([]string{}, cert.DNSNames...),
@@ -132,28 +130,42 @@ func keyInfo(pub any) (alg, curve string, bits int, pq bool) {
 	}
 }
 
-func familyOf(alg, curve string, pq bool, sig string) string {
-	u := strings.ToUpper(sig + " " + alg)
-	if pq || strings.Contains(u, "ML-DSA") || strings.Contains(u, "SLH-DSA") || strings.Contains(u, "MLDSA") {
-		// A composite signature pairs ML-DSA with a classical algorithm.
-		if strings.Contains(u, "ECDSA") || strings.Contains(u, "ED25519") || strings.Contains(u, "ED448") || strings.Contains(u, "RSA") || strings.Contains(u, "COMPOSITE") {
-			return "pq-hybrid"
-		}
+// familyOf follows the certificate's own public key, because that is the key
+// a peer uses. The issuer's signature is graded on the issuer's certificate.
+// pq-hybrid is kept for a composite signature, whose single algorithm name
+// pairs ML-DSA with a classical algorithm. An ML-DSA key signed by an
+// elliptic CA is pq-pure; an elliptic key signed by an ML-DSA CA is elliptic.
+func familyOf(alg, curve string, keyPQ bool, sig string) string {
+	us := strings.ToUpper(sig)
+	ua := strings.ToUpper(alg)
+	if pqName(sig) && classicalName(strings.NewReplacer("ML-DSA", "", "MLDSA", "", "SLH-DSA", "").Replace(us)) {
+		return "pq-hybrid"
+	}
+	if keyPQ || pqName(alg) {
 		return "pq-pure"
 	}
-	if strings.Contains(u, "DSA") && !strings.Contains(u, "ECD") {
+	if strings.Contains(us, "SHA1") || strings.Contains(us, "MD5") {
 		return "old"
 	}
-	if strings.Contains(u, "SHA1") || strings.Contains(u, "MD5") {
+	if (ua == "DSA" || strings.HasPrefix(us, "DSA")) && !pqName(sig) {
 		return "old"
 	}
-	if strings.Contains(strings.ToUpper(alg), "RSA") || strings.Contains(u, "RSA") {
+	if strings.Contains(ua, "RSA") {
 		return "rsa"
 	}
-	if curve != "" || strings.Contains(u, "EC") || strings.Contains(u, "ED25519") {
+	if curve != "" || strings.Contains(ua, "EC") || strings.Contains(ua, "ED25519") {
 		return "elliptic"
 	}
 	return "old"
+}
+
+func pqName(s string) bool {
+	u := strings.ToUpper(s)
+	return strings.Contains(u, "ML-DSA") || strings.Contains(u, "MLDSA") || strings.Contains(u, "SLH-DSA") || strings.Contains(u, "SLHDSA")
+}
+
+func classicalName(u string) bool {
+	return strings.Contains(u, "ECDSA") || strings.Contains(u, "ED25519") || strings.Contains(u, "ED448") || strings.Contains(u, "RSA")
 }
 
 func days(a, b time.Time) int {
