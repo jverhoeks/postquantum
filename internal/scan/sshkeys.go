@@ -131,6 +131,9 @@ func keyName(where, typ string, bits int, fp string) string {
 	if bits > 0 {
 		size = fmt.Sprintf(" %d", bits)
 	}
+	if fp == "" {
+		return fmt.Sprintf("%s  %s%s", where, typ, size)
+	}
 	return fmt.Sprintf("%s  %s%s  %s", where, typ, size, fp)
 }
 
@@ -232,6 +235,21 @@ func pemPublic(path, show string, b *pem.Block) (model.SSHKey, error) {
 	if err != nil {
 		return model.SSHKey{}, err
 	}
+	k, err := gradePublic(path, show, pub)
+	if err != nil {
+		return k, err
+	}
+	k.Score.Reasons = append(k.Score.Reasons, "This is a PEM public key, not OpenSSH format, so ssh does not use it. It is usually for key-pair login to another service.")
+	return k, nil
+}
+
+// gradePublic grades a parsed public key. The fingerprint is over its
+// PKIX encoding, the same bytes as a PEM PUBLIC KEY file.
+func gradePublic(path, show string, pub any) (model.SSHKey, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return model.SSHKey{}, err
+	}
 	typ, bits := "", 0
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
@@ -244,12 +262,11 @@ func pemPublic(path, show string, b *pem.Block) (model.SSHKey, error) {
 	default:
 		typ = fmt.Sprintf("%T", pub)
 	}
-	sum := sha256.Sum256(b.Bytes)
+	sum := sha256.Sum256(der)
 	fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 	label := "PEM " + typ
 	k := model.SSHKey{Path: path, Type: label, Bits: bits, Fingerprint: fp}
 	k.Score = score.SSHKeyScore(keyName(show, label, bits, fp), show, typ, bits, false)
-	k.Score.Reasons = append(k.Score.Reasons, "This is a PEM public key, not OpenSSH format, so ssh does not use it. It is usually for key-pair login to another service.")
 	return k, nil
 }
 
@@ -283,7 +300,7 @@ func privateOnlyKeys(dir string, entries []os.DirEntry) ([]model.SSHKey, []strin
 			continue
 		}
 		if b.Type != "OPENSSH PRIVATE KEY" {
-			notes = append(notes, fmt.Sprintf("%s is a private key (%s) with no .pub beside it. Contents are not shown.", show, pemKind(b.Type)))
+			keys = append(keys, pemPrivateOnly(path, show, b))
 			continue
 		}
 		typ, blob, ok := opensshPublicHalf(b.Bytes)
@@ -295,6 +312,66 @@ func privateOnlyKeys(dir string, entries []os.DirEntry) ([]model.SSHKey, []strin
 		keys = append(keys, k)
 	}
 	return keys, notes
+}
+
+// pemPrivateOnly grades a PEM private key with no .pub. An unencrypted
+// key is parsed in memory only to take its public half; an encrypted one
+// is graded by its label alone. Nothing from the file is printed.
+func pemPrivateOnly(path, show string, b *pem.Block) model.SSHKey {
+	where := show + " (private key, no .pub)"
+	if pub, ok := publicFromPrivate(b); ok {
+		if k, err := gradePublic(path, where, pub); err == nil {
+			k.Score.Reasons = append(k.Score.Reasons, "PEM private key with no .pub beside it, stored without a passphrase. Only its public half was read. Contents are not shown.")
+			return k
+		}
+	}
+	kind := pemKind(b.Type)
+	typ, family := "PEM private key", ""
+	switch {
+	case strings.HasPrefix(kind, "rsa"):
+		typ, family = "PEM rsa", "rsa"
+	case strings.HasPrefix(kind, "ec "):
+		typ, family = "PEM ecdsa", "elliptic"
+	case strings.HasPrefix(kind, "dsa"):
+		typ, family = "PEM dsa", "old"
+	}
+	k := model.SSHKey{Path: path, Type: typ}
+	k.Score = score.Finish(keyName(where, typ, 0, ""), "ssh-key", where, family, 50, false, []string{family},
+		[]string{fmt.Sprintf("Encrypted private key (%s) with no .pub beside it, so its size was not read. Contents are not shown.", kind)},
+		[]string{"Write its public half beside it to grade it: ssh-keygen -y -f KEYFILE > KEYFILE.pub"})
+	return k
+}
+
+// publicFromPrivate returns the public key of an unencrypted PKCS#1, SEC 1
+// or PKCS#8 private key block.
+func publicFromPrivate(b *pem.Block) (any, bool) {
+	if _, enc := b.Headers["DEK-Info"]; enc || strings.Contains(b.Headers["Proc-Type"], "ENCRYPTED") || strings.Contains(b.Type, "ENCRYPTED") {
+		return nil, false
+	}
+	var priv any
+	var err error
+	switch b.Type {
+	case "RSA PRIVATE KEY":
+		priv, err = x509.ParsePKCS1PrivateKey(b.Bytes)
+	case "EC PRIVATE KEY":
+		priv, err = x509.ParseECPrivateKey(b.Bytes)
+	case "PRIVATE KEY":
+		priv, err = x509.ParsePKCS8PrivateKey(b.Bytes)
+	default:
+		return nil, false
+	}
+	if err != nil {
+		return nil, false
+	}
+	switch k := priv.(type) {
+	case *rsa.PrivateKey:
+		return &k.PublicKey, true
+	case *ecdsa.PrivateKey:
+		return &k.PublicKey, true
+	case ed25519.PrivateKey:
+		return k.Public(), true
+	}
+	return nil, false
 }
 
 // opensshPublicHalf reads the first public key from the unencrypted header

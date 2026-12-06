@@ -140,7 +140,18 @@ type SSHKey struct {
 	Public       string `json:"public,omitempty"`
 	Cert         bool   `json:"cert,omitempty"`
 	Experimental bool   `json:"experimental,omitempty"`
-	Score        Score  `json:"score"`
+	// Source is "file" or "agent <label>" for a key loaded in an ssh-agent.
+	Source string `json:"source,omitempty"`
+	Score  Score  `json:"score"`
+}
+
+// Table is a compact list printed after the sections, such as the keys
+// that need replacing.
+type Table struct {
+	Title   string     `json:"title"`
+	Note    string     `json:"note,omitempty"`
+	Columns []string   `json:"columns"`
+	Rows    [][]string `json:"rows"`
 }
 
 // Listener is a TCP port accepting connections on this machine.
@@ -218,6 +229,7 @@ type Run struct {
 	Databases    []Database      `json:"databases,omitempty"`
 	Terraform    []TFHit         `json:"terraform,omitempty"`
 	Cloud        []CloudResource `json:"cloud,omitempty"`
+	Tables       []Table         `json:"tables,omitempty"`
 	Scores       []Score         `json:"scores"`
 	Actions      []string        `json:"actions,omitempty"`
 	Summary      map[string]int  `json:"summary"`

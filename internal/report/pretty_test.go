@@ -142,3 +142,43 @@ func TestDecide(t *testing.T) {
 		t.Fatalf("width %d, want COLUMNS 77", st.Width)
 	}
 }
+
+func TestTables(t *testing.T) {
+	run := &model.Run{Command: "ssh", Tables: []model.Table{{
+		Title:   "Keys to update",
+		Columns: []string{"ID", "Name", "Key", "Path"},
+		Rows: [][]string{
+			{"abc", "id_rsa", "rsa 3072", "~/.ssh/id_rsa.pub"},
+			{"defghij", "x", "ed25519", "agent Secretive"},
+		},
+	}}}
+	var classic, pretty strings.Builder
+	Write(&classic, run)
+	WritePretty(&pretty, run, Style{Width: 72})
+	for _, out := range []string{classic.String(), pretty.String()} {
+		if !strings.Contains(out, "Keys to update") {
+			t.Fatalf("no title:\n%s", out)
+		}
+		if !strings.Contains(out, "  ID       Name    Key       Path\n") {
+			t.Fatalf("header not aligned:\n%s", out)
+		}
+		if !strings.Contains(out, "  defghij  x       ed25519   agent Secretive\n") {
+			t.Fatalf("row not aligned:\n%s", out)
+		}
+	}
+	var col strings.Builder
+	WritePretty(&col, run, Style{Width: 72, Color: true})
+	tail := func(s string) string { return s[strings.Index(s, "── Keys"):] }
+	if tail(stripANSI(col.String())) != tail(pretty.String()) {
+		t.Fatalf("colour changes the table text:\n%s", stripANSI(col.String()))
+	}
+}
+
+func TestPadRowClips(t *testing.T) {
+	tab := model.Table{Columns: []string{"A", "Path"}, Rows: [][]string{{"x", strings.Repeat("p", 80)}}}
+	w := colWidths(tab, 30)
+	got := padRow(tab.Rows[0], w)
+	if len([]rune(got)) > 30 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("%q", got)
+	}
+}

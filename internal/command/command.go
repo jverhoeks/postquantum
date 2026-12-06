@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,8 @@ type Options struct {
 	Jobs    int // probes run at once; 0 means 8
 	// Color is auto, always, never or plain (the classic line format).
 	Color string
+	// Agents are extra ssh-agent sockets named with --agent.
+	Agents []string
 }
 
 // NewRun starts a document. Passphrase arguments are redacted.
@@ -146,10 +150,10 @@ func Doctor(ctx context.Context, opt Options) *model.Run {
 }
 
 // SSHDir checks the client and the public keys in dir.
-func SSHDir(ctx context.Context, dir string) *model.Run {
+func SSHDir(ctx context.Context, dir string, opt Options) *model.Run {
 	run := NewRun("ssh", []string{dir})
 	client(ctx, run)
-	keys(run, dir)
+	keys(ctx, run, dir, opt)
 	return run
 }
 
@@ -157,7 +161,7 @@ func SSHDir(ctx context.Context, dir string) *model.Run {
 func Workstation(ctx context.Context, dir string, opt Options) *model.Run {
 	run := NewRun("workstation", []string{dir})
 	client(ctx, run)
-	keys(run, dir)
+	keys(ctx, run, dir, opt)
 	for _, d := range scan.DBConfigs(ctx) {
 		run.Databases = append(run.Databases, d)
 		addScore(run, "Databases", d.Score)
@@ -182,7 +186,7 @@ func Server(ctx context.Context, opt Options) *model.Run {
 func Scan(ctx context.Context, dir string, opt Options) *model.Run {
 	run := NewRun("scan", nil)
 	client(ctx, run)
-	keys(run, dir)
+	keys(ctx, run, dir, opt)
 	serverSSH(ctx, run)
 	listeners(ctx, run, opt, true)
 	certs(run, existing(defaultCertDirs()))
@@ -216,7 +220,7 @@ func client(ctx context.Context, run *model.Run) {
 	}
 }
 
-func keys(run *model.Run, dir string) {
+func keys(ctx context.Context, run *model.Run, dir string, opt Options) {
 	got, notes, err := scan.SSHKeys(dir)
 	for _, n := range notes {
 		level := "info"
@@ -233,12 +237,160 @@ func keys(run *model.Run, dir string) {
 		return
 	}
 	for _, k := range got {
+		k.Source = "file"
 		run.SSHKeys = append(run.SSHKeys, k)
 		addScore(run, "SSH keys", k.Score)
 	}
 	if len(got) == 0 {
 		add(run, "SSH keys", "info", "keys", "No public keys found. Generate one with: pqcheck gen ssh")
 	}
+	agentKeys(ctx, run, dir, opt)
+	if t, ok := keyTable(run.SSHKeys); ok {
+		run.Tables = append(run.Tables, t)
+	}
+}
+
+// agentKeys lists the keys loaded in each ssh-agent. A key already found
+// in a file is not scored twice; the table shows both places.
+func agentKeys(ctx context.Context, run *model.Run, dir string, opt Options) {
+	var extra []scan.Agent
+	for _, name := range opt.Agents {
+		a, err := scan.AgentShortcut(name)
+		if err != nil {
+			add(run, "SSH agent", "warn", "--agent", err.Error())
+			continue
+		}
+		extra = append(extra, a)
+	}
+	agents := scan.Agents(dir, extra)
+	if len(agents) == 0 {
+		add(run, "SSH agent", "info", "agent", "No ssh-agent found: SSH_AUTH_SOCK is not set and the ssh config names no IdentityAgent. Name one with --agent secretive, --agent 1password or --agent PATH.")
+		return
+	}
+	have := map[string]bool{}
+	for _, k := range run.SSHKeys {
+		if k.Fingerprint != "" {
+			have[k.Fingerprint] = true
+		}
+	}
+	for _, a := range agents {
+		ks, err := scan.AgentKeys(ctx, a)
+		if err != nil {
+			add(run, "SSH agent", "info", "agent "+a.Label, "Could not list keys: "+err.Error()+". The agent may be locked, stopped, or need approval.")
+			continue
+		}
+		if len(ks) == 0 {
+			add(run, "SSH agent", "info", "agent "+a.Label, "No keys loaded, or the agent is locked.")
+			continue
+		}
+		fresh := 0
+		for _, k := range ks {
+			run.SSHKeys = append(run.SSHKeys, k)
+			if have[k.Fingerprint] {
+				continue
+			}
+			have[k.Fingerprint] = true
+			fresh++
+			addScore(run, "SSH agent", k.Score)
+		}
+		if fresh < len(ks) {
+			add(run, "SSH agent", "info", "agent "+a.Label, fmt.Sprintf("%d key(s) loaded; %d also in a key file, scored once.", len(ks), len(ks)-fresh))
+		}
+	}
+}
+
+// keyTable lists every key without a post-quantum signature, worst first,
+// with a short ID (the start of the SHA-256 fingerprint), a name and where
+// it lives. The same key in a file and an agent is one row.
+func keyTable(keys []model.SSHKey) (model.Table, bool) {
+	type row struct {
+		id, name, key string
+		where         []string
+		points        int
+	}
+	var rows []*row
+	byFP := map[string]*row{}
+	for _, k := range keys {
+		if k.Score.Family == "pq-hybrid" || k.Score.Family == "pq-pure" {
+			if !k.Experimental {
+				continue
+			}
+		}
+		where := keyWhere(k)
+		if r, ok := byFP[k.Fingerprint]; ok && k.Fingerprint != "" {
+			r.where = append(r.where, where)
+			if r.name == "" || r.name == "-" {
+				r.name = keyLabel(k)
+			}
+			continue
+		}
+		r := &row{id: shortID(k.Fingerprint), name: keyLabel(k), key: keySize(k), where: []string{where}, points: k.Score.Points}
+		rows = append(rows, r)
+		if k.Fingerprint != "" {
+			byFP[k.Fingerprint] = r
+		}
+	}
+	if len(rows) == 0 {
+		return model.Table{}, false
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].points != rows[j].points {
+			return rows[i].points < rows[j].points
+		}
+		return rows[i].where[0] < rows[j].where[0]
+	})
+	t := model.Table{
+		Title:   "Keys to update",
+		Note:    "Every SSH key without a post-quantum signature, worst first. ID is the start of the SHA-256 fingerprint. Replace RSA and old keys; keep Ed25519 beside a new hybrid key: pqcheck gen ssh",
+		Columns: []string{"ID", "Name", "Key", "Path"},
+	}
+	for _, r := range rows {
+		t.Rows = append(t.Rows, []string{r.id, r.name, r.key, strings.Join(r.where, ", ")})
+	}
+	return t, true
+}
+
+func shortID(fp string) string {
+	id := strings.TrimPrefix(fp, "SHA256:")
+	if len(id) > 10 {
+		id = id[:10]
+	}
+	if id == "" {
+		return "-"
+	}
+	return id
+}
+
+// keyLabel names a key: the agent's comment, the file name without .pub,
+// or the comment on an authorized_keys line.
+func keyLabel(k model.SSHKey) string {
+	if strings.HasPrefix(k.Source, "agent") || strings.HasPrefix(filepath.Base(k.Path), "authorized_keys") {
+		if k.Comment != "" {
+			return k.Comment
+		}
+		return "-"
+	}
+	return strings.TrimSuffix(filepath.Base(k.Path), ".pub")
+}
+
+func keyWhere(k model.SSHKey) string {
+	if strings.HasPrefix(k.Source, "agent") {
+		return k.Source
+	}
+	if k.Score.Where != "" {
+		return strings.TrimSuffix(k.Score.Where, " (private key, no .pub)")
+	}
+	return scan.DisplayPath(k.Path)
+}
+
+func keySize(k model.SSHKey) string {
+	t := strings.TrimPrefix(k.Type, "ssh-")
+	t = strings.TrimSuffix(t, "@openssh.com")
+	t = strings.TrimPrefix(t, "ecdsa-sha2-")
+	if k.Bits > 0 && !strings.Contains(t, "ed25519") && !strings.Contains(t, "nistp") {
+		t += fmt.Sprintf(" %d", k.Bits)
+	}
+	return t
 }
 
 func serverSSH(ctx context.Context, run *model.Run) {

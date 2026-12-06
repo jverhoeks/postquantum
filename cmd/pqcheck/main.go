@@ -85,7 +85,7 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 		if len(args) > 1 {
 			dir = args[1]
 		}
-		return command.Finish(command.SSHDir(ctx, dir), opt)
+		return command.Finish(command.SSHDir(ctx, dir, opt), opt)
 	case "certs":
 		return command.Finish(command.Certs(args[1:]), opt)
 	case "roots":
@@ -395,6 +395,15 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 				return opt, nil, fmt.Errorf("--jobs must be 1 to 64, got %q", v)
 			}
 			opt.Jobs = n
+		case a == "--agent":
+			v, ni, err := take(i)
+			if err != nil {
+				return opt, nil, err
+			}
+			i = ni
+			opt.Agents = append(opt.Agents, v)
+		case strings.HasPrefix(a, "--agent="):
+			opt.Agents = append(opt.Agents, strings.TrimPrefix(a, "--agent="))
 		case a == "--sni":
 			v, ni, err := take(i)
 			if err != nil {

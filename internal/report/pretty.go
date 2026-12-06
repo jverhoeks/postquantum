@@ -121,6 +121,10 @@ func WritePretty(w io.Writer, run *model.Run, st Style) {
 		}
 	}
 
+	for _, t := range run.Tables {
+		p.table(t)
+	}
+
 	if len(attention) > 0 {
 		p.line("")
 		p.line("%s", p.c(bold, "Needs attention"))
@@ -152,6 +156,33 @@ func WritePretty(w io.Writer, run *model.Run, st Style) {
 	if run.SavedTo != "" {
 		p.line("")
 		p.line("%s %s", p.c(dim, "saved"), p.c(dim, run.SavedTo))
+	}
+}
+
+// table prints a compact list under a section rule: a dim header, then
+// one row per item, the last column clipped to the width.
+func (p pen) table(t model.Table) {
+	p.line("")
+	rule := p.width - utf8.RuneCountInString(t.Title) - 4
+	if rule < 3 {
+		rule = 3
+	}
+	p.line("%s %s", p.c(bold, "── "+t.Title), p.c(dim, strings.Repeat("─", rule)))
+	if t.Note != "" {
+		p.wrap(t.Note, "  "+p.c(dim, "›")+" ", "    ", dim)
+	}
+	widths := colWidths(t, p.width-2)
+	p.line("  %s", p.c(dim+bold, padRow(t.Columns, widths)))
+	for _, r := range t.Rows {
+		cells := make([]string, len(r))
+		copy(cells, r)
+		line := padRow(cells, widths)
+		if len(cells) > 0 && p.color {
+			// Dim the ID column only; widths are counted before colouring.
+			id := cells[0]
+			line = p.c(dim, id) + line[len(id):]
+		}
+		p.line("  %s", line)
 	}
 }
 

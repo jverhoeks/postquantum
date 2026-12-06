@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jverhoeks/postquantum/internal/model"
 )
@@ -78,6 +79,17 @@ func Write(w io.Writer, run *model.Run) {
 			}
 		}
 	}
+	for _, t := range run.Tables {
+		fmt.Fprintf(w, "\n%s\n", t.Title)
+		if t.Note != "" {
+			fmt.Fprintf(w, "  %s\n", t.Note)
+		}
+		widths := colWidths(t, 0)
+		fmt.Fprintf(w, "  %s\n", padRow(t.Columns, widths))
+		for _, r := range t.Rows {
+			fmt.Fprintf(w, "  %s\n", padRow(r, widths))
+		}
+	}
 	if len(run.Actions) > 0 {
 		fmt.Fprintf(w, "\nactions\n")
 		for _, a := range run.Actions {
@@ -113,4 +125,52 @@ func Finding(s model.Score) model.Finding {
 		Points:  s.Points,
 		Reasons: s.Reasons,
 	}
+}
+
+// colWidths is the widest cell per column. With max > 0 the last column is
+// clipped so a row fits in max runes.
+func colWidths(t model.Table, max int) []int {
+	widths := make([]int, len(t.Columns))
+	for i, c := range t.Columns {
+		widths[i] = utf8.RuneCountInString(c)
+	}
+	for _, r := range t.Rows {
+		for i := 0; i < len(r) && i < len(widths); i++ {
+			if n := utf8.RuneCountInString(r[i]); n > widths[i] {
+				widths[i] = n
+			}
+		}
+	}
+	if max > 0 && len(widths) > 0 {
+		used := 0
+		for _, w := range widths[:len(widths)-1] {
+			used += w + 2
+		}
+		if last := max - used; last >= 10 && widths[len(widths)-1] > last {
+			widths[len(widths)-1] = last
+		}
+	}
+	return widths
+}
+
+// padRow pads each cell to its column width; the last cell is clipped,
+// not padded.
+func padRow(cells []string, widths []int) string {
+	var b strings.Builder
+	for i, w := range widths {
+		c := ""
+		if i < len(cells) {
+			c = cells[i]
+		}
+		if i == len(widths)-1 {
+			if utf8.RuneCountInString(c) > w {
+				c = clipRunes(c, w)
+			}
+			b.WriteString(c)
+			break
+		}
+		b.WriteString(c)
+		b.WriteString(strings.Repeat(" ", w-utf8.RuneCountInString(c)+2))
+	}
+	return strings.TrimRight(b.String(), " ")
 }
