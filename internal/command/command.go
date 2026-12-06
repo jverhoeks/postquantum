@@ -727,13 +727,36 @@ func CloudStatus() *model.Run {
 	return run
 }
 
-// CloudAWS prints the capability list, then grades the live resources in one region.
+// CloudAWS grades the live resources in one region, then lists the
+// capability rows for the services those resources belong to. When the
+// inventory finds nothing, every row is listed.
 func CloudAWS(ctx context.Context, opt Options) *model.Run {
 	run := NewRun("cloud-aws", nil)
-	addItems(run, "AWS certificates you can create", ready.AWSCertDone())
-	addItems(run, "AWS certificates and services that cannot do this yet", ready.AWSCertUnavailable())
-	addItems(run, "AWS key exchange", ready.AWSKex())
 	res, notes := cloud.AWS(ctx, cloud.AWSOptions{Region: opt.Region, Profile: opt.Profile, Services: opt.Services})
+	sections := []struct {
+		title string
+		items []ready.Item
+	}{
+		{"AWS certificates you can create", ready.AWSCertDone()},
+		{"AWS certificates and services that cannot do this yet", ready.AWSCertUnavailable()},
+		{"AWS key exchange", ready.AWSKex()},
+	}
+	have := map[string]bool{}
+	for _, r := range res {
+		have[r.Kind] = true
+	}
+	hidden := 0
+	for _, s := range sections {
+		items := s.items
+		if len(res) > 0 {
+			items = ready.InUse(s.items, have)
+			hidden += len(s.items) - len(items)
+		}
+		addItems(run, s.title, items)
+	}
+	if hidden > 0 {
+		notes = append(notes, fmt.Sprintf("%d capability rows are left out because no resource of that service was found here.", hidden))
+	}
 	for _, n := range notes {
 		add(run, "AWS inventory", "info", "aws", n)
 	}

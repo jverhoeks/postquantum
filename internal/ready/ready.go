@@ -129,3 +129,39 @@ func Gap(resourceType string) string {
 		return ""
 	}
 }
+
+// awsKinds names the inventory kinds each AWS item is about. An item
+// with no entry has nothing in the inventory that shows it is in use.
+var awsKinds = map[string][]string{
+	"AWS Private CA": {"acm-pca"},
+	"AWS KMS":        {"kms-key"},
+	"AWS Certificate Manager public certificates":         {"acm-certificate"},
+	"Application Load Balancer and Network Load Balancer": {"elbv2-listener"},
+	"Amazon API Gateway":                                  {"apigateway-domain", "apigateway-rest-api", "apigatewayv2-domain"},
+	"Amazon CloudFront":                                   {"cloudfront"},
+	"Classic Load Balancer":                               {"elb-listener"},
+	"Public web PKI":                                      {"acm-certificate", "cloudfront", "elbv2-listener", "apigateway-domain", "apigatewayv2-domain"},
+	"CloudFront viewer":                                   {"cloudfront"},
+	"CloudFront origin":                                   {"cloudfront"},
+	"Application and Network Load Balancer listeners":     {"elbv2-listener"},
+	"API Gateway REST":                                    {"apigateway-domain", "apigateway-rest-api"},
+	"Aurora MySQL, Aurora PostgreSQL, RDS for PostgreSQL, DocumentDB": {"rds-cluster", "rds-instance"},
+	"Site-to-Site VPN": {"vpn-connection"},
+	"Service endpoints (S3, KMS, ACM, Secrets Manager, IAM, and others)": {"s3-bucket", "kms-key", "acm-certificate", "acm-pca"},
+}
+
+// InUse keeps the AWS items whose service has at least one resource of
+// a kind in have. The rest are left out, so a report lists only what
+// the account runs.
+func InUse(items []Item, have map[string]bool) []Item {
+	var out []Item
+	for _, it := range items {
+		for _, k := range awsKinds[it.Service] {
+			if have[k] {
+				out = append(out, it)
+				break
+			}
+		}
+	}
+	return out
+}
