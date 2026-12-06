@@ -109,5 +109,8 @@ func Finding(s model.Score) model.Finding {
 		Code:    s.Family,
 		Subject: subject,
 		Detail:  strings.Join(s.Reasons, " "),
+		Name:    s.Name,
+		Points:  s.Points,
+		Reasons: s.Reasons,
 	}
 }

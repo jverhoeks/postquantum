@@ -291,6 +291,14 @@ func certFlags(args []string) (gen.CertOptions, error) {
 	return o, nil
 }
 
+func colorMode(v string) (string, error) {
+	switch v {
+	case "auto", "always", "never", "plain":
+		return v, nil
+	}
+	return "", fmt.Errorf("--color takes auto, always, never or plain, not %q", v)
+}
+
 func parseGlobals(args []string) (command.Options, []string, error) {
 	opt := command.Options{Timeout: 10 * time.Second}
 	var rest []string
@@ -305,6 +313,24 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 		switch {
 		case a == "--json":
 			opt.JSON = true
+		case a == "--no-color":
+			opt.Color = "never"
+		case a == "--plain":
+			opt.Color = "plain"
+		case a == "--color":
+			v, ni, err := take(i)
+			if err != nil {
+				return opt, nil, err
+			}
+			i = ni
+			if opt.Color, err = colorMode(v); err != nil {
+				return opt, nil, err
+			}
+		case strings.HasPrefix(a, "--color="):
+			var err error
+			if opt.Color, err = colorMode(strings.TrimPrefix(a, "--color=")); err != nil {
+				return opt, nil, err
+			}
 		case a == "--strict":
 			opt.Strict = true
 		case a == "--no-save":
@@ -476,6 +502,7 @@ Global flags:
   --json --strict --no-save --save-dir DIR --timeout 10s
   --openssl PATH --bundle FILE --sni NAME --public --private
   --jobs 8 (probes at once)
+  --color auto|always|never  --no-color  --plain (classic line format)
 
 Targets:
   https://host  ssh://host  tls://host:port  smtp://host  smtps://host

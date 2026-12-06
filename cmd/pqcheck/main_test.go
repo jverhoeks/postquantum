@@ -106,6 +106,7 @@ func TestDispatchUsageErrors(t *testing.T) {
 func TestParseGlobalsErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"--timeout"}, {"--timeout", "abc"}, {"--jobs", "0"}, {"--save-dir"}, {"--openssl"},
+		{"--color"}, {"--color", "rainbow"}, {"--color=yes"},
 	} {
 		if _, _, err := parseGlobals(args); err == nil {
 			t.Errorf("%v: no error", args)
@@ -114,5 +115,24 @@ func TestParseGlobalsErrors(t *testing.T) {
 	opt, rest, err := parseGlobals([]string{"probe", "--json", "--timeout", "3s", "h"})
 	if err != nil || !opt.JSON || opt.Timeout.String() != "3s" || len(rest) != 2 {
 		t.Fatalf("opt %+v rest %v err %v", opt, rest, err)
+	}
+}
+
+func TestParseColorFlags(t *testing.T) {
+	for args, want := range map[string]string{
+		"--color=always": "always", "--no-color": "never", "--plain": "plain", "": "",
+	} {
+		var in []string
+		if args != "" {
+			in = []string{args}
+		}
+		opt, _, err := parseGlobals(append(in, "doctor"))
+		if err != nil || opt.Color != want {
+			t.Errorf("%q: color %q err %v, want %q", args, opt.Color, err, want)
+		}
+	}
+	opt, _, err := parseGlobals([]string{"--color", "never", "doctor"})
+	if err != nil || opt.Color != "never" {
+		t.Fatalf("--color never: %q %v", opt.Color, err)
 	}
 }

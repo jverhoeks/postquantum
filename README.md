@@ -49,7 +49,31 @@ pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-409
 
 `doctor` prints the provider list and the local SSH client. `workstation` adds user keys and local database clients. `server` looks at `sshd`, listeners, certificate directories, and database server settings. `scan` runs both. `cloud status` prints the capability list and does not call a cloud API.
 
-Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`.
+Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`, `--color auto|always|never`, `--no-color`, `--plain`.
+
+### Output
+
+On a terminal, pqcheck starts with a verdict (`ACTION NEEDED`, `REVIEW`, `CLASSICAL CRYPTO IN USE`, or `READY`), the count per level, and a bar showing how many scored items already use post-quantum cryptography. Each score shows its family, a 0 to 100 bar, and one bullet per reason: `✗` broken or old, `!` a deadline or classical crypto, `✓` post-quantum, `•` information. At the end, "Needs attention" lists every fail and warn with its main reason, followed by numbered next steps. While probes run, a progress line is drawn on stderr.
+
+```
+pqcheck 0.2.0 · probe · 2026-12-06 10:56 UTC
+
+[✗ ACTION NEEDED]  ✗ 1 fail  ✓ 1 ok
+post-quantum ████████████████████ 2/2  pq-hybrid 2
+
+── Probes ────────────────────────────────────────────────────────────
+  ✓ OK    a.example                               pq-hybrid ████████░░  85
+          ✓ Hybrid post-quantum key exchange X25519MLKEM768.
+          ! Also accepts TLS 1.2. TLS 1.2 cannot carry ML-KEM, ...
+  ✗ FAIL  ssh://b.example                         pq-hybrid ███░░░░░░░  35
+          ✓ Hybrid post-quantum key exchange mlkem768x25519-sha256.
+          ✗ Still accepts old cryptography: ssh-rsa.
+
+Needs attention
+  ✗ ssh://b.example  Still accepts old cryptography: ssh-rsa.
+```
+
+Colours follow `NO_COLOR` and `TERM=dumb`. When stdout is a pipe or a file, pqcheck prints the classic one-line-per-finding format, so scripts and `grep` keep working; `--plain` forces that format on a terminal. `--color=always` forces the terminal layout with colours, for example into `less -R`.
 
 ### Probe targets
 

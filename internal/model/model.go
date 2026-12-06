@@ -188,6 +188,10 @@ type Finding struct {
 	Code    string `json:"code"`
 	Subject string `json:"subject"`
 	Detail  string `json:"detail"`
+	// Set for a finding built from a score, for the terminal layout.
+	Name    string   `json:"name,omitempty"`
+	Points  int      `json:"points,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 // Section is a headed group of findings.
