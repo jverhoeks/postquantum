@@ -1,0 +1,205 @@
+package deps
+
+// The PQ support table. Every row was checked on the AsOf date; Source is
+// the page to re-read when updating it (a changelog or release list where
+// one exists, otherwise the registry page). A library missing here is not graded: absent
+// means unknown, never "no PQ".
+
+// AsOf is when the table was last checked.
+const AsOf = "2026-12-06"
+
+type step struct {
+	Min  string // first version with it
+	What string
+}
+
+type rule struct {
+	Eco   string // go, npm, pypi, cargo
+	Name  string // as in the lockfile; PyPI names are PEP 503 normalised
+	Steps []step // in version order
+	// Need is the version from which the library counts as supported.
+	Need string
+	// NoPQ says the library has no post-quantum support at all.
+	NoPQ string
+	// Replace marks a NoPQ library with a direct PQ successor (a pre-standard
+	// Kyber or Dilithium crate). Other NoPQ libraries are often transitive,
+	// so they are listed as info, not as something to replace.
+	Replace bool
+	// Backend explains what else must be true for the support to work.
+	Backend string
+	// Requires names another package in the same lockfile that must be at
+	// least Min for Need to mean anything (paramiko needs cryptography).
+	Requires *step
+	// ReqName is the package Requires refers to.
+	ReqName string
+	// Floor is a minimum version for a security fix, with its reason.
+	Floor, FloorWhy string
+	// Wrong flags a name that is not the library people expect.
+	Wrong  string
+	Source string
+}
+
+var rules = []rule{
+	// Go modules. The Go toolchain itself is graded from the go line.
+	{Eco: "go", Name: "golang.org/x/crypto", Need: "v0.38.0",
+		Steps:   []step{{"v0.38.0", "SSH key exchange mlkem768x25519-sha256, first in the default list"}},
+		Backend: "Needs a Go 1.24+ toolchain. No sntrup761 and no ML-KEM or ML-DSA package of its own.",
+		Source:  "https://pkg.go.dev/golang.org/x/crypto@v0.38.0/ssh"},
+	{Eco: "go", Name: "github.com/cloudflare/circl", Need: "v1.5.0",
+		Steps:  []step{{"v1.4.0", "ML-KEM (kem/mlkem)"}, {"v1.5.0", "ML-DSA (sign/mldsa) and the X25519MLKEM768 hybrid KEM"}, {"v1.6.0", "X-Wing hybrid KEM"}, {"v1.6.2", "SLH-DSA"}},
+		Source: "https://github.com/cloudflare/circl/releases"},
+	{Eco: "go", Name: "github.com/open-quantum-safe/liboqs-go",
+		Backend: "A cgo wrapper: what works depends on the linked liboqs C library. ML-KEM and ML-DSA need liboqs 0.12.0 or later.",
+		Source:  "https://github.com/open-quantum-safe/liboqs-go/releases"},
+
+	// Python (PEP 503 names).
+	{Eco: "pypi", Name: "cryptography", Need: "48.0.0",
+		Steps: []step{
+			{"47.0.0", "ML-KEM and ML-DSA, but only when built against AWS-LC or BoringSSL (not the usual wheels)"},
+			{"48.0.0", "ML-KEM and ML-DSA with OpenSSL 3.5+, so the standard wheels have them"},
+			{"51.0.0", "OpenSSH ssh-mldsa44-ed25519 keys"}},
+		Backend: "Wheels bundle OpenSSL 3.5 since 45.0.1. A build against an older system OpenSSL has no ML-KEM or ML-DSA.",
+		Source:  "https://github.com/pyca/cryptography/blob/main/CHANGELOG.rst"},
+	{Eco: "pypi", Name: "pyopenssl",
+		Backend: "No PQ API of its own. TLS groups come from the OpenSSL inside cryptography; with cryptography wheels 45.0.1+ (OpenSSL 3.5) X25519MLKEM768 should be a default group.",
+		Source:  "https://pypi.org/project/pyOpenSSL/"},
+	{Eco: "pypi", Name: "liboqs-python", Need: "0.16.0",
+		Steps:    []step{{"0.16.0", "ML-KEM, ML-DSA and SLH-DSA through liboqs"}},
+		Floor:    "0.16.0.2",
+		FloorWhy: "Versions before 0.16.0.2 allow ML-DSA signature forgery and ML-KEM secret recovery (GHSA-w696-4vrr-x6x3). Upgrade now.",
+		Backend:  "Needs the liboqs C library.",
+		Source:   "https://github.com/open-quantum-safe/liboqs-python/releases"},
+	{Eco: "pypi", Name: "oqs",
+		Wrong:  "The PyPI package named oqs is an unrelated project (Open Quick Script), not Open Quantum Safe. The Open Quantum Safe binding is liboqs-python.",
+		Source: "https://pypi.org/project/oqs/"},
+	{Eco: "pypi", Name: "pqcrypto", Need: "0.3.0",
+		Steps:  []step{{"0.3.0", "ML-KEM and ML-DSA"}},
+		Source: "https://pypi.org/project/pqcrypto/#history"},
+	{Eco: "pypi", Name: "kyber-py", Need: "1.0.1",
+		Steps:  []step{{"1.0.1", "pure-Python ML-KEM"}},
+		Source: "https://pypi.org/project/kyber-py/#history"},
+	{Eco: "pypi", Name: "dilithium-py", Need: "1.0.0",
+		Steps:  []step{{"1.0.0", "pure-Python ML-DSA"}},
+		Source: "https://pypi.org/project/dilithium-py/#history"},
+	{Eco: "pypi", Name: "asyncssh", Need: "2.24.0",
+		Steps: []step{
+			{"2.12.0", "SSH sntrup761x25519-sha512 (needs liboqs)"},
+			{"2.18.0", "SSH ML-KEM key exchange (needs liboqs)"},
+			{"2.24.0", "SSH ML-KEM key exchange through cryptography, no liboqs needed"}},
+		ReqName: "cryptography", Requires: &step{"48.0.0", "ML-KEM in cryptography"},
+		Source: "https://github.com/ronf/asyncssh/blob/develop/docs/changes.rst"},
+	{Eco: "pypi", Name: "paramiko", Need: "5.1.0",
+		Steps:   []step{{"5.1.0", "SSH key exchange mlkem768x25519-sha256, preferred when cryptography provides ML-KEM"}},
+		ReqName: "cryptography", Requires: &step{"48.0.0", "ML-KEM in cryptography"},
+		Source: "https://www.paramiko.org/changelog.html"},
+	{Eco: "pypi", Name: "pycryptodome", Need: "4.2.0",
+		Steps:  []step{{"4.1.0", "ML-DSA"}, {"4.2.0", "ML-KEM"}, {"4.6.0", "SLH-DSA"}},
+		Source: "https://github.com/Legrandin/pycryptodome/blob/master/Changelog.rst"},
+	{Eco: "pypi", Name: "pycryptodomex",
+		NoPQ:   "Frozen on the 3.x line with security fixes only; PQ is in pycryptodome 4.1+.",
+		Source: "https://github.com/Legrandin/pycryptodome/blob/master/Changelog.rst"},
+	{Eco: "pypi", Name: "pynacl",
+		NoPQ:   "libsodium binding with no post-quantum algorithms.",
+		Source: "https://pypi.org/project/PyNaCl/"},
+
+	// npm.
+	{Eco: "npm", Name: "@noble/post-quantum", Need: "0.2.0",
+		Steps:  []step{{"0.2.0", "final ML-KEM, ML-DSA and SLH-DSA (0.1 had the drafts)"}, {"0.5.0", "hybrids: X-Wing and ML-KEM with X25519 or P-256/P-384"}},
+		Source: "https://github.com/paulmillr/noble-post-quantum/releases"},
+	{Eco: "npm", Name: "mlkem", Need: "2.3.0",
+		Steps:  []step{{"2.3.0", "ML-KEM matching final FIPS 203"}},
+		Source: "https://github.com/dajiaji/webpqc/blob/main/packages/mlkem/CHANGES.md"},
+	{Eco: "npm", Name: "crystals-kyber", Replace: true,
+		NoPQ:   "Kyber round 3 only, not ML-KEM, last released in 2022. Use mlkem or @noble/post-quantum.",
+		Source: "https://www.npmjs.com/package/crystals-kyber"},
+	{Eco: "npm", Name: "node-forge",
+		NoPQ:   "No post-quantum algorithms.",
+		Source: "https://www.npmjs.com/package/node-forge"},
+	{Eco: "npm", Name: "ssh2",
+		NoPQ:   "No post-quantum SSH key exchange (no mlkem or sntrup).",
+		Source: "https://www.npmjs.com/package/ssh2"},
+	{Eco: "npm", Name: "jose", Need: "6.1.0",
+		Steps:   []step{{"6.1.0", "ML-DSA JOSE algorithm identifiers"}},
+		Backend: "The ML-DSA keys come from the runtime; Node has ML-DSA from 24.6.0.",
+		Source:  "https://github.com/panva/jose/releases"},
+
+	// Rust crates.
+	{Eco: "cargo", Name: "rustls", Need: "0.23.27",
+		Steps: []step{
+			{"0.23.22", "X25519MLKEM768 on by default, low priority"},
+			{"0.23.27", "X25519MLKEM768 preferred by default"},
+			{"0.23.44", "ML-DSA certificates"},
+			{"0.23.48", "X25519MLKEM768 always preferred; the ring provider is deprecated"}},
+		Backend: "Only with the aws-lc-rs crypto provider; the ring provider has no PQ.",
+		Source:  "https://github.com/rustls/rustls/releases"},
+	{Eco: "cargo", Name: "rustls-post-quantum", Need: "0.2.0",
+		Steps:  []step{{"0.2.0", "X25519MLKEM768"}},
+		Source: "https://github.com/rustls/rustls/releases"},
+	{Eco: "cargo", Name: "aws-lc-rs", Need: "1.12.0",
+		Steps:  []step{{"1.12.0", "ML-KEM stable"}, {"1.18.0", "ML-DSA stable"}},
+		Source: "https://github.com/aws/aws-lc-rs/releases"},
+	{Eco: "cargo", Name: "ring",
+		NoPQ:   "No post-quantum algorithms. rustls with the ring provider gets classical key exchange only.",
+		Source: "https://github.com/rustls/rustls/releases"},
+	{Eco: "cargo", Name: "ml-kem", Need: "0.2.0",
+		Steps:  []step{{"0.2.0", "ML-KEM matching final FIPS 203"}},
+		Source: "https://crates.io/crates/ml-kem"},
+	{Eco: "cargo", Name: "ml-dsa", Need: "0.1.0",
+		Steps:  []step{{"0.1.0", "ML-DSA"}},
+		Source: "https://crates.io/crates/ml-dsa"},
+	{Eco: "cargo", Name: "slh-dsa", Need: "0.1.0",
+		Steps:  []step{{"0.1.0", "SLH-DSA (final FIPS 205)"}},
+		Source: "https://crates.io/crates/slh-dsa"},
+	{Eco: "cargo", Name: "pqcrypto", Need: "0.18.0",
+		Steps:  []step{{"0.18.0", "ML-KEM and ML-DSA (replacing the Kyber and Dilithium crates)"}},
+		Source: "https://crates.io/crates/pqcrypto"},
+	{Eco: "cargo", Name: "pqcrypto-mlkem", Need: "0.1.0",
+		Steps:  []step{{"0.1.0", "ML-KEM"}},
+		Source: "https://crates.io/crates/pqcrypto"},
+	{Eco: "cargo", Name: "pqcrypto-mldsa", Need: "0.1.0",
+		Steps:  []step{{"0.1.0", "ML-DSA"}},
+		Source: "https://crates.io/crates/pqcrypto"},
+	{Eco: "cargo", Name: "pqcrypto-kyber", Replace: true,
+		NoPQ:   "Pre-standard Kyber, replaced by pqcrypto-mlkem.",
+		Source: "https://crates.io/crates/pqcrypto"},
+	{Eco: "cargo", Name: "pqcrypto-dilithium", Replace: true,
+		NoPQ:   "Pre-standard Dilithium, replaced by pqcrypto-mldsa.",
+		Source: "https://crates.io/crates/pqcrypto"},
+	{Eco: "cargo", Name: "oqs", Need: "0.10.0",
+		Steps:   []step{{"0.10.0", "ML-KEM and ML-DSA"}},
+		Backend: "Builds or links liboqs.",
+		Source:  "https://github.com/open-quantum-safe/liboqs-rust/releases"},
+	{Eco: "cargo", Name: "russh", Need: "0.54.6",
+		Steps:  []step{{"0.54.6", "SSH mlkem768x25519-sha256, first in the default list"}, {"0.66.0", "sntrup761x25519 (opt-in) and ML-DSA host keys"}},
+		Source: "https://github.com/Eugeny/russh/releases"},
+	{Eco: "cargo", Name: "openssl",
+		Backend: "TLS groups follow the system OpenSSL: X25519MLKEM768 is a default group with OpenSSL 3.5+.",
+		Source:  "https://docs.rs/openssl"},
+	{Eco: "cargo", Name: "libcrux-ml-kem", Need: "0",
+		Steps:  []step{{"0", "formally verified ML-KEM"}},
+		Source: "https://crates.io/crates/libcrux-ml-kem"},
+	{Eco: "cargo", Name: "libcrux-ml-dsa", Need: "0",
+		Steps:  []step{{"0", "formally verified ML-DSA"}},
+		Source: "https://crates.io/crates/libcrux-ml-dsa"},
+}
+
+var ruleIndex = func() map[string]*rule {
+	m := map[string]*rule{}
+	for i := range rules {
+		r := &rules[i]
+		m[r.Eco+" "+r.Name] = r
+	}
+	return m
+}()
+
+func lookup(eco, name string) *rule {
+	if eco == "pypi" {
+		name = normalizePy(name)
+	}
+	return ruleIndex[eco+" "+name]
+}
+
+const (
+	goSource   = "https://go.dev/doc/go1.24"
+	nodeSource = "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md"
+)
