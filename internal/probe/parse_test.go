@@ -1,12 +1,16 @@
 package probe
 
 import (
+	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"io"
 	"math/big"
 	"net"
 	"strings"
@@ -59,34 +63,113 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-func TestParseSSHDebug(t *testing.T) {
-	text := `
-debug1: Remote protocol version 2.0, remote software version 91c8027f
-debug2: local client KEXINIT proposal
-debug2: KEX algorithms: mlkem768x25519-sha256,curve25519-sha256
-debug2: host key algorithms: ssh-ed25519
-debug2: peer server KEXINIT proposal
-debug2: KEX algorithms: mlkem768x25519-sha256,diffie-hellman-group1-sha1
-debug2: host key algorithms: ssh-ed25519,ssh-rsa
-debug2: ciphers ctos: aes128-ctr,aes128-cbc
-debug1: kex: algorithm: mlkem768x25519-sha256
-debug1: kex: host key algorithm: ssh-ed25519
-debug1: kex: server->client cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none
-debug2: KEX algorithms: mlkem768x25519-sha256,curve25519-sha256
-`
-	d := ParseSSHDebug(text)
-	if d.Kex != "mlkem768x25519-sha256" || d.HostKey != "ssh-ed25519" || d.Cipher != "chacha20-poly1305@openssh.com" {
-		t.Fatalf("%+v", d)
+// kexinit builds an SSH_MSG_KEXINIT payload from ten name-lists.
+func kexinit(lists ...string) []byte {
+	p := append([]byte{20}, make([]byte, 16)...)
+	for len(lists) < 10 {
+		lists = append(lists, "")
 	}
-	if d.Software != "91c8027f" {
-		t.Fatalf("software %q", d.Software)
+	for _, l := range lists {
+		p = binary.BigEndian.AppendUint32(p, uint32(len(l)))
+		p = append(p, l...)
 	}
-	joined := strings.Join(d.ServerOffered, ",")
-	if !strings.Contains(joined, "ssh-rsa") || !strings.Contains(joined, "group1") || !strings.Contains(joined, "aes128-cbc") {
-		t.Fatalf("server offer %v", d.ServerOffered)
+	return append(p, 0, 0, 0, 0, 0)
+}
+
+func TestParseKEXINIT(t *testing.T) {
+	k, err := ParseKEXINIT(kexinit(
+		"mlkem768x25519-sha256,diffie-hellman-group1-sha1,ext-info-s,kex-strict-s-v00@openssh.com",
+		"ssh-ed25519,ssh-rsa",
+		"aes128-ctr,aes128-cbc",
+		"chacha20-poly1305@openssh.com,aes128-ctr",
+	))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(d.ClientOffered, ","), "group1") {
-		t.Fatal("client list picked up the later repeat or the server group1 line")
+	if strings.Join(k.Kex, ",") != "mlkem768x25519-sha256,diffie-hellman-group1-sha1" {
+		t.Fatalf("kex %v", k.Kex)
+	}
+	if len(k.HostKey) != 2 || k.CiphersCtoS[1] != "aes128-cbc" || k.CiphersStoC[0] != "chacha20-poly1305@openssh.com" {
+		t.Fatalf("%+v", k)
+	}
+	for _, bad := range [][]byte{nil, {21}, kexinit()[:20], append(kexinit()[:17], 0xff, 0xff, 0xff, 0xff)} {
+		if _, err := ParseKEXINIT(bad); err == nil {
+			t.Fatalf("accepted %x", bad)
+		}
+	}
+}
+
+func TestReadSSHBanner(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"SSH-2.0-OpenSSH_10.2 Debian\r\n", "OpenSSH_10.2"},
+		{"hello\r\nwelcome\r\nSSH-1.99-old\r\n", "old"},
+		{"SSH-1.5-ancient\r\n", ""},
+		{"SSH-2.0\r\n", ""},
+		{strings.Repeat("x", 300) + "\n", ""},
+		{strings.Repeat("motd\n", 40), ""},
+	}
+	for _, c := range cases {
+		got, err := readSSHBanner(bufio.NewReader(strings.NewReader(c.in)))
+		if got != c.want || (c.want == "") != (err != nil) {
+			t.Errorf("%q: got %q err=%v", clip(c.in, 30), got, err)
+		}
+	}
+}
+
+// fakeSSH sends a banner and one KEXINIT packet, as a server does before
+// any authentication.
+func fakeSSH(t *testing.T, payload []byte) (string, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		pad := 4
+		pkt := binary.BigEndian.AppendUint32(nil, uint32(len(payload)+pad+1))
+		pkt = append(pkt, byte(pad))
+		pkt = append(pkt, payload...)
+		pkt = append(pkt, make([]byte, pad)...)
+		c.Write([]byte("SSH-2.0-OpenSSH_10.2\r\n"))
+		c.Write(pkt)
+		io.Copy(io.Discard, c)
+	}()
+	a := ln.Addr().(*net.TCPAddr)
+	return a.IP.String(), a.Port
+}
+
+func TestProbeSSH(t *testing.T) {
+	host, port := fakeSSH(t, kexinit(
+		"curve25519-sha256,mlkem768x25519-sha256,diffie-hellman-group1-sha1,ext-info-s",
+		"rsa-sha2-512,ssh-ed25519,ssh-rsa",
+		"aes256-ctr,aes128-cbc",
+		"aes256-ctr,chacha20-poly1305@openssh.com",
+	))
+	h, err := probeSSH(context.Background(), Target{Host: host, Port: port, Display: "ssh://test"}, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The client's preference wins, not the server's order.
+	if h.Group != "mlkem768x25519-sha256" || h.HostKey != "ssh-ed25519" || h.Cipher != "chacha20-poly1305@openssh.com" {
+		t.Fatalf("%+v", h)
+	}
+	if h.RemoteSoftware != "OpenSSH_10.2" {
+		t.Fatalf("software %q", h.RemoteSoftware)
+	}
+	old := strings.Join(h.AcceptsOld, ",")
+	if !strings.Contains(old, "group1") || !strings.Contains(old, "ssh-rsa") || !strings.Contains(old, "aes128-cbc") {
+		t.Fatalf("accepts old %v", h.AcceptsOld)
+	}
+
+	host, port = fakeSSH(t, kexinit("diffie-hellman-group1-sha1", "ssh-rsa", "3des-cbc", "3des-cbc"))
+	if _, err := probeSSH(context.Background(), Target{Host: host, Port: port}, 3*time.Second); err == nil || !strings.Contains(err.Error(), "share no key exchange") {
+		t.Fatalf("err=%v", err)
 	}
 }
 

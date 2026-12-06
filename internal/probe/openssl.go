@@ -36,6 +36,21 @@ func Bin(explicit string) string {
 	return "openssl"
 }
 
+// opensslPath finds an openssl executable for the fallback paths: the
+// --openssl flag, then PQCHECK_OPENSSL, then PATH. ok is false when none
+// is there, so the caller can say what it could not check.
+func opensslPath(explicit string) (string, bool) {
+	for _, c := range []string{explicit, os.Getenv("PQCHECK_OPENSSL"), "openssl"} {
+		if c == "" {
+			continue
+		}
+		if p, err := exec.LookPath(c); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
 // ParseOpenSSL reads s_client stdout and stderr.
 // PEM blocks are taken from the text before the second "Server certificate"
 // banner so the repeated leaf is not stored twice.

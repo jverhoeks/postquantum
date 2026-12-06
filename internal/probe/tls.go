@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -20,18 +19,10 @@ import (
 )
 
 func dialTLS(ctx context.Context, t Target, timeout time.Duration, bundle string) (model.Handshake, error) {
-	d := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: timeout},
-		Config:    tlsConfig(t, bundle),
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	conn, err := d.DialContext(cctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
+	cs, err := handshake(ctx, t, timeout, tlsConfig(t, bundle))
 	if err != nil {
 		return baseHandshake(t), err
 	}
-	defer conn.Close()
-	cs := conn.(*tls.Conn).ConnectionState()
 	return handshakeFromState(ctx, t, cs, bundle)
 }
 
@@ -54,6 +45,7 @@ func handshakeFromState(ctx context.Context, t Target, cs tls.ConnectionState, b
 	h.Protocol = tls.VersionName(cs.Version)
 	h.Cipher = tls.CipherSuiteName(cs.CipherSuite)
 	h.Group = cs.CurveID.String()
+	h.Engine = "go"
 	settleChain(ctx, &h, cs.PeerCertificates, t, bundle)
 	return h, nil
 }

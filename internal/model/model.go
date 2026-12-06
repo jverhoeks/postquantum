@@ -142,7 +142,10 @@ type Handshake struct {
 	ClientAlgos    []string     `json:"client_algos,omitempty"`
 	RemoteSoftware string       `json:"remote_software,omitempty"`
 	HostKey        string       `json:"host_key,omitempty"`
-	Score          Score        `json:"score"`
+	// Engine is the stack that did the handshake: go, or openssl when Go
+	// could not complete it.
+	Engine string `json:"engine,omitempty"`
+	Score  Score  `json:"score"`
 }
 
 // GroupTry is one TLS 1.3 handshake that offered a single post-quantum group.
