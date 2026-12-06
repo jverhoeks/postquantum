@@ -2,10 +2,10 @@
 package scan
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -32,7 +32,7 @@ func SSHKeys(dir string) ([]model.SSHKey, []string, error) {
 	}
 	st, err := os.Stat(dir)
 	if err != nil {
-		return nil, []string{dir + " is not present."}, nil
+		return nil, []string{DisplayPath(dir) + " is not present."}, nil
 	}
 	if !st.IsDir() {
 		return nil, nil, fmt.Errorf("%s is not a directory", dir)
@@ -59,98 +59,27 @@ func SSHKeys(dir string) ([]model.SSHKey, []string, error) {
 		notes = append(notes, n...)
 		keys = append(keys, got...)
 	}
+	got, n := privateOnlyKeys(dir, entries)
+	notes = append(notes, n...)
+	keys = append(keys, got...)
 	if cfg, err := os.ReadFile(filepath.Join(dir, "config")); err == nil {
 		if strings.Contains(string(cfg), "ssh-mldsa44-ed25519@openssh.com") {
-			notes = append(notes, dir+"/config still names ssh-mldsa44-ed25519@openssh.com. OpenSSH 10.6 removed that experimental name. A server that lists it will not start.")
+			notes = append(notes, DisplayPath(dir)+"/config still names ssh-mldsa44-ed25519@openssh.com. OpenSSH 10.6 removed that experimental name. A server that lists it will not start.")
 		}
 	}
 	return keys, notes, nil
 }
 
+// listPublic grades the public keys in one file. It never runs ssh-keygen
+// and never prints a line it cannot parse.
 func listPublic(path string) ([]model.SSHKey, []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh-keygen", "-l", "-f", path)
-	out, err := cmd.Output()
-	if err != nil {
-		return fallbackLines(path), []string{"ssh-keygen could not read " + path}
-	}
-	var keys []model.SSHKey
-	text, _ := os.ReadFile(path)
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		bits, fp, comment, typ, ok := parseKeygen(line)
-		if !ok {
-			continue
-		}
-		exp := strings.Contains(strings.ToLower(string(text)), "ssh-mldsa44-ed25519@openssh.com") || strings.Contains(typ, "@openssh.com")
-		k := model.SSHKey{
-			Path:         path,
-			Type:         typ,
-			Bits:         bits,
-			Fingerprint:  fp,
-			Comment:      comment,
-			Experimental: exp,
-			Cert:         strings.Contains(strings.ToLower(typ), "cert"),
-		}
-		k.Score = score.SSHKeyScore(typ+" "+fp, path, typ, bits, exp)
-		keys = append(keys, k)
-	}
-	return keys, nil
-}
-
-func fallbackLines(path string) []model.SSHKey {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var keys []model.SSHKey
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		typ := fields[0]
-		exp := strings.Contains(typ, "@openssh.com")
-		k := model.SSHKey{Path: path, Type: typ, Experimental: exp}
-		k.Score = score.SSHKeyScore(typ, path, typ, 0, exp)
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-func parseKeygen(line string) (bits int, fp, comment, typ string, ok bool) {
-	open := strings.LastIndex(line, "(")
-	close := strings.LastIndex(line, ")")
-	if open < 0 || close < open {
-		return 0, "", "", "", false
-	}
-	typ = line[open+1 : close]
-	head := strings.TrimSpace(line[:open])
-	fields := strings.Fields(head)
-	if len(fields) < 2 {
-		return 0, "", "", "", false
-	}
-	n, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0, "", "", "", false
-	}
-	fp = fields[1]
-	comment = strings.TrimSpace(strings.TrimPrefix(head, fields[0]+" "+fields[1]))
-	return n, fp, comment, typ, true
+	return readPublicKeys(path)
 }
 
 // ClientSSH reports what this OpenSSH client offers.
 func ClientSSH(ctx context.Context) (map[string]string, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	ver, _ := exec.CommandContext(ctx, "ssh", "-V").CombinedOutput()
 	g, err := exec.CommandContext(ctx, "ssh", "-G", "-F", "/dev/null", "example.invalid").Output()
 	if err != nil && len(g) == 0 {
@@ -231,6 +160,8 @@ func OrderNote(cfg map[string]string) (level, detail, action string) {
 
 // Listeners returns TCP listen sockets from lsof.
 func Listeners(ctx context.Context) ([]model.Listener, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN")
 	out, err := cmd.Output()
 	if err != nil {
@@ -393,7 +324,7 @@ func CertFiles(paths []string) ([]model.CertRecord, []string, error) {
 	now := time.Now()
 	var out []model.CertRecord
 	for _, f := range files {
-		body, err := os.ReadFile(f)
+		body, err := readSmall(f, maxCertFile)
 		if err != nil {
 			notes = append(notes, f+": "+err.Error())
 			continue
@@ -428,6 +359,8 @@ func looksPrivate(b []byte) bool {
 // TrustStore reads the OpenSSL bundle and, on macOS, the system root keychain.
 // PEM is kept for P-256 roots. Other roots keep the subject, curve, and fingerprint.
 func TrustStore(ctx context.Context, opensslBin string) ([]model.CertRecord, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var notes []string
 	var blobs []namedBlob
 	if pem, path, err := opensslBundle(ctx, opensslBin); err == nil && len(pem) > 0 {
@@ -501,6 +434,8 @@ func securityRoots(ctx context.Context) ([]byte, error) {
 
 // SSHD reads sshd -T when it can, and host public keys under /etc/ssh.
 func SSHD(ctx context.Context) (map[string]string, []model.SSHKey, []string) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var notes []string
 	cfg := map[string]string{}
 	out, err := exec.CommandContext(ctx, "sshd", "-T").Output()
@@ -602,4 +537,27 @@ func clip(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+// maxCertFile skips files that cannot be a certificate bundle, so a scan of
+// a config tree does not read a large log or archive into memory.
+const maxCertFile = 8 << 20
+
+func readSmall(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	if st.Size() > max {
+		return nil, fmt.Errorf("larger than %d bytes, skipped", max)
+	}
+	return io.ReadAll(io.LimitReader(f, max+1))
 }

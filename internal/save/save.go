@@ -24,6 +24,9 @@ func Dir(flag string) string {
 	return "pqcheck-data"
 }
 
+// Write stores the run. The archive is an inventory of hosts, ports, and
+// weaknesses, so the directory is 0700 and the files are 0600.
+//
 // Write stores the run. It refuses a document that contains a private key.
 // noSave leaves the run in memory and returns an empty path.
 func Write(run *model.Run, dir string, noSave bool) (string, error) {
@@ -41,7 +44,7 @@ func Write(run *model.Run, dir string, noSave bool) (string, error) {
 	if noSave {
 		return "", nil
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	name := filename(run)
@@ -49,7 +52,7 @@ func Write(run *model.Run, dir string, noSave bool) (string, error) {
 	if _, err := os.Stat(path); err == nil {
 		path = strings.TrimSuffix(path, ".json") + "-" + fmt.Sprintf("%d", time.Now().UnixNano()%1000) + ".json"
 	}
-	if err := os.WriteFile(path, buf, 0o644); err != nil {
+	if err := os.WriteFile(path, buf, 0o600); err != nil {
 		return "", err
 	}
 	run.SavedTo = path
@@ -60,7 +63,7 @@ func Write(run *model.Run, dir string, noSave bool) (string, error) {
 		return path, err
 	}
 	buf = append(buf, '\n')
-	if err := os.WriteFile(path, buf, 0o644); err != nil {
+	if err := os.WriteFile(path, buf, 0o600); err != nil {
 		return path, err
 	}
 	if err := appendIndex(dir, run, path); err != nil {
@@ -99,7 +102,7 @@ func appendIndex(dir string, run *model.Run, path string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "index.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, "index.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

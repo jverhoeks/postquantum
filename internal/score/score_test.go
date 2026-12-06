@@ -1,6 +1,8 @@
 package score
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +15,7 @@ func TestSessionPQGood(t *testing.T) {
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		Leaf: &leaf,
 	})
-	if s.Alarm || s.Family != "pq" || s.Band != "good" || s.Points < 80 {
+	if s.Alarm || s.Family != "pq-hybrid" || s.Band != "good" || s.Points < 80 {
 		t.Fatalf("got %+v", s)
 	}
 }
@@ -23,10 +25,10 @@ func TestAcceptsOldIsAlarm(t *testing.T) {
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		AcceptsOld: []string{"TLSv1.0", "AES128-SHA"},
 	})
-	if !s.Alarm || s.Band != "alarm" || s.Points > 35 || s.Family != "pq" {
+	if !s.Alarm || s.Band != "alarm" || s.Points > 35 || s.Family != "pq-hybrid" {
 		t.Fatalf("got %+v", s)
 	}
-	if !hasLabel(s.Labels, "old") || !hasLabel(s.Labels, "pq") {
+	if !hasLabel(s.Labels, "old") || !hasLabel(s.Labels, "pq-hybrid") {
 		t.Fatalf("labels %v", s.Labels)
 	}
 }
@@ -95,7 +97,7 @@ func TestPolicy2016AndPQ(t *testing.T) {
 		t.Fatalf("old %+v", old)
 	}
 	pq := PolicyScore("https", "terraform", "main.tf:2", "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09", "", "HTTPS")
-	if pq.Alarm || pq.Family != "pq" || pq.Band != "good" {
+	if pq.Alarm || pq.Family != "pq-hybrid" || pq.Band != "good" {
 		t.Fatalf("pq %+v", pq)
 	}
 	missing := PolicyScore("https", "terraform", "main.tf:3", "", "", "HTTPS")
@@ -117,11 +119,11 @@ func TestMinTLS(t *testing.T) {
 
 func TestKMSKeySpecs(t *testing.T) {
 	dsa := PolicyScore("k", "terraform", "a.tf:1", "", "ML_DSA_65", "")
-	if dsa.Alarm || dsa.Family != "pq" || dsa.Band != "good" {
+	if dsa.Alarm || dsa.Family != "pq-pure" || dsa.Band != "good" {
 		t.Fatalf("mldsa %+v", dsa)
 	}
 	kem := PolicyScore("k", "terraform", "a.tf:2", "", "ML_KEM_1024", "")
-	if kem.Alarm || kem.Family != "pq" {
+	if kem.Alarm || kem.Family != "pq-pure" {
 		t.Fatalf("kem %+v", kem)
 	}
 }
@@ -140,4 +142,105 @@ func hasLabel(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestPQSplit(t *testing.T) {
+	cases := []struct{ kex, family string }{
+		{"X25519MLKEM768", "pq-hybrid"},
+		{"mlkem768x25519-sha256", "pq-hybrid"},
+		{"sntrup761x25519-sha512", "pq-hybrid"},
+		{"SecP256r1MLKEM768", "pq-hybrid"},
+		{"MLKEM1024", "pq-pure"},
+		{"X25519", "elliptic"},
+	}
+	for _, c := range cases {
+		s := SessionScore(Session{Name: c.kex, Kind: "tls", Protocol: "TLSv1.3", Kex: c.kex})
+		if s.Family != c.family {
+			t.Errorf("%s family %q, want %q", c.kex, s.Family, c.family)
+		}
+	}
+	if f := SSHKeyScore("k", "x", "ssh-mldsa44-ed25519", 0, false).Family; f != "pq-hybrid" {
+		t.Errorf("ssh-mldsa44-ed25519 family %q", f)
+	}
+	cnsa := PolicyScore("p", "terraform", "a.tf:1", "TLS13-PQ-CNSA2", "", "HTTPS")
+	if cnsa.Family != "pq-pure" {
+		t.Errorf("CNSA policy family %q", cnsa.Family)
+	}
+	cert := CertScore(model.CertRecord{CommonName: "ca", PQSignature: true, Family: "pq-pure", SignatureAlgorithm: "ML-DSA-65", DaysValid: 365, DaysRemaining: 300}, false, time.Time{}, time.Time{})
+	if cert.Family != "pq-pure" || cert.Band != "good" {
+		t.Errorf("ML-DSA cert %+v", cert)
+	}
+	if !IsPQ("pq-hybrid") || !IsPQ("pq-pure") || IsPQ("pq") || IsPQ("elliptic") {
+		t.Error("IsPQ")
+	}
+}
+
+func TestPQGroupsAreInformational(t *testing.T) {
+	s := SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", PQGroups: []string{"SecP384r1MLKEM1024", "MLKEM1024"}})
+	if s.Family != "elliptic" {
+		t.Fatalf("family changed by group list: %+v", s)
+	}
+	joined := fmt.Sprint(s.Reasons, s.Actions)
+	for _, want := range []string{"SecP384r1MLKEM1024 (hybrid)", "MLKEM1024 (pure)", "preference"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+}
+
+func hasText(list []string, sub string) bool {
+	for _, s := range list {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRSAKeyExchangeReason(t *testing.T) {
+	s := SessionScore(Session{
+		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
+		AcceptsOld: []string{"AES256-GCM-SHA384 (RSA key exchange)"},
+	})
+	if !s.Alarm || !hasText(s.Reasons, "no forward secrecy") || !hasText(s.Actions, "TLS_RSA_WITH_") {
+		t.Fatalf("got %+v", s)
+	}
+	s = SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", AcceptsOld: []string{"TLSv1.0"}})
+	if hasText(s.Reasons, "forward secrecy") {
+		t.Fatalf("forward secrecy reason without RSA key exchange: %v", s.Reasons)
+	}
+}
+
+// TLS 1.2 alongside 1.3 is worth a line, not an alarm or lost points.
+func TestAcceptsTLS12(t *testing.T) {
+	base := Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768"}
+	with := base
+	with.AcceptsTLS12 = true
+	a, b := SessionScore(base), SessionScore(with)
+	if b.Alarm || b.Points != a.Points || !hasText(b.Reasons, "TLS 1.2 cannot carry ML-KEM") {
+		t.Fatalf("got %+v", b)
+	}
+	if hasText(a.Reasons, "TLS 1.2") {
+		t.Fatalf("TLS 1.2 reason without the flag: %v", a.Reasons)
+	}
+}
+
+func TestClassicalAuthReason(t *testing.T) {
+	sans := make([]string, 30)
+	for i := range sans {
+		sans[i] = fmt.Sprintf("h%d.example", i)
+	}
+	leaf := model.CertRecord{CommonName: "www.example", PublicKeyAlgorithm: "RSA", Bits: 2048, Family: "rsa", SignatureAlgorithm: "SHA256-RSA", DaysValid: 90, DaysRemaining: 40, SANs: model.SANs{DNS: sans}}
+	s := SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &leaf})
+	if !hasText(s.Reasons, "classical RSA 2048 key") || !hasText(s.Reasons, "covers 30 names") {
+		t.Fatalf("reasons %v", s.Reasons)
+	}
+	if s.Alarm || s.Family != "pq-hybrid" {
+		t.Fatalf("got %+v", s)
+	}
+	// With classical key exchange the auth line would be noise.
+	s = SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &leaf})
+	if hasText(s.Reasons, "proves its identity") {
+		t.Fatalf("auth reason on classical kex: %v", s.Reasons)
+	}
 }

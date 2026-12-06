@@ -1,6 +1,8 @@
 // Package score grades a service, certificate, key, or Terraform setting.
 //
-// Families are pq, elliptic, rsa, and old.
+// Families are pq-hybrid, pq-pure, elliptic, rsa, and old. pq-hybrid pairs a
+// post-quantum algorithm with a classical one (X25519MLKEM768,
+// ssh-mldsa44-ed25519). pq-pure has no classical half (ML-KEM-1024, ML-DSA).
 // A result is an alarm when the cryptography itself is old, or when a peer
 // that can do better still accepts old protocols or ciphers. RSA and elliptic
 // curves are scored on their own and are not alarms by themselves.
@@ -28,8 +30,12 @@ type Session struct {
 	Chain      []model.CertRecord
 	PublicWeb  bool
 	AcceptsOld []string
-	HostKey    string
-	Now        time.Time
+	// AcceptsTLS12 is set when the server also accepts TLS 1.2 after
+	// negotiating TLS 1.3.
+	AcceptsTLS12 bool
+	PQGroups     []string // post-quantum groups accepted when offered alone
+	HostKey      string
+	Now          time.Time
 }
 
 // Finish clamps an alarm into the bottom band and fills the band name.
@@ -102,6 +108,12 @@ func SessionScore(s Session) model.Score {
 			actions = append(actions, lac...)
 		}
 		_ = lp
+		if n := s.Leaf.SANs.Count(); n > 25 {
+			reasons = append(reasons, fmt.Sprintf("The leaf covers %d names with one key. A leak of that key exposes all of them, and every rotation touches them all.", n))
+		}
+		if IsPQ(family) && !IsPQ(lf) {
+			reasons = append(reasons, "Key exchange is post-quantum, but the server proves its identity with a classical "+keyLabel(*s.Leaf)+" key. Recorded traffic stays safe. Forging that identity needs a quantum computer at connection time, so this can wait for post-quantum certificates from the CA.")
+		}
 	}
 
 	for _, c := range s.Chain {
@@ -121,17 +133,56 @@ func SessionScore(s Session) model.Score {
 		reasons = append(reasons, "Host key "+s.HostKey+".")
 	}
 
+	if len(s.PQGroups) > 0 {
+		var named []string
+		for _, g := range s.PQGroups {
+			kind := "hybrid"
+			if !hasClassicalHalf(norm(g)) {
+				kind = "pure"
+			}
+			named = append(named, g+" ("+kind+")")
+		}
+		reasons = append(reasons, "Accepts these post-quantum groups when a client offers only that group: "+strings.Join(named, ", ")+".")
+		if !IsPQ(family) && family != "old" {
+			actions = append(actions, "The server supports "+s.PQGroups[0]+" but did not pick a post-quantum group for a client that offered X25519MLKEM768 alongside X25519. Put the post-quantum groups first in the server's group preference.")
+		}
+	}
+
 	if len(s.AcceptsOld) > 0 {
 		alarm = true
 		labels = append(labels, "old")
 		reasons = append(reasons, "Still accepts old cryptography: "+strings.Join(s.AcceptsOld, ", ")+".")
 		actions = append(actions, "Turn off TLS 1.0, TLS 1.1, CBC and SHA-1 ciphers, and SSH SHA-1 / group1. A modern negotiation does not help clients that can be downgraded.")
+		for _, o := range s.AcceptsOld {
+			if strings.Contains(o, "RSA key exchange") {
+				reasons = append(reasons, "RSA key exchange has no forward secrecy. Anyone who records traffic and later gets the server's private key, by theft or by a quantum computer, can decrypt every recorded session.")
+				actions = append(actions, "Turn off the TLS_RSA_WITH_* cipher suites. Keep only ECDHE or hybrid ML-KEM key exchange.")
+				break
+			}
+		}
+	}
+
+	if s.AcceptsTLS12 {
+		reasons = append(reasons, "Also accepts TLS 1.2. TLS 1.2 cannot carry ML-KEM, so a client that stops at 1.2 gets classical key exchange only.")
+		actions = append(actions, "When every client supports TLS 1.3, stop accepting TLS 1.2.")
 	}
 
 	if family == "" {
 		family = "old"
 	}
 	return Finish(s.Name, s.Kind, s.Where, family, points, alarm, labels, reasons, actions)
+}
+
+// keyLabel names a certificate key for a sentence, such as "RSA 2048".
+func keyLabel(c model.CertRecord) string {
+	switch {
+	case c.Family == "rsa" && c.Bits > 0:
+		return fmt.Sprintf("RSA %d", c.Bits)
+	case c.Curve != "":
+		return c.Curve
+	default:
+		return c.PublicKeyAlgorithm
+	}
 }
 
 // CertScore grades a certificate with no live handshake.
@@ -249,11 +300,11 @@ func kexBase(kex string) (points int, family string, alarm bool, labels, reasons
 	case strings.Contains(n, "mlkem") || strings.Contains(n, "kyber") || strings.Contains(n, "sntrup"):
 		switch {
 		case strings.Contains(n, "p256") || strings.Contains(n, "secp256") || strings.Contains(n, "nistp256"):
-			return 70, "pq", false, []string{"pq", "elliptic"}, []string{"Hybrid post-quantum key exchange " + kex + " still uses a P-256 classical half. X25519MLKEM768 is the usual choice."}, nil
+			return 70, "pq-hybrid", false, []string{"pq-hybrid", "elliptic"}, []string{"Hybrid post-quantum key exchange " + kex + " still uses a P-256 classical half. X25519MLKEM768 is the usual choice."}, nil
 		case !hasClassicalHalf(n):
-			return 75, "pq", false, []string{"pq"}, []string{"Pure post-quantum key exchange " + kex + " has no classical half. A hybrid is the safer default."}, nil
+			return 75, "pq-pure", false, []string{"pq-pure"}, []string{"Pure post-quantum key exchange " + kex + " has no classical half. A hybrid is the safer default."}, nil
 		default:
-			return 85, "pq", false, []string{"pq"}, []string{"Hybrid post-quantum key exchange " + kex + "."}, nil
+			return 85, "pq-hybrid", false, []string{"pq-hybrid"}, []string{"Hybrid post-quantum key exchange " + kex + "."}, nil
 		}
 	case strings.Contains(n, "p521") || strings.Contains(n, "secp521"):
 		return 60, "elliptic", false, []string{"elliptic"}, []string{"Elliptic key exchange " + kex + ". Recorded traffic is exposed to a later quantum computer."}, []string{"Enable the hybrid group X25519MLKEM768 (TLS) or mlkem768x25519-sha256 (SSH)."}
@@ -282,9 +333,12 @@ func certPoints(c model.CertRecord, standalone bool, now time.Time) (points int,
 		return 10, "old", true, detail, []string{"Replace the expired certificate."}
 	}
 	switch {
-	case c.PQSignature:
-		family, points = "pq", 90
-		detail = fmt.Sprintf("Post-quantum signature %s, %s.", c.SignatureAlgorithm, life)
+	case IsPQ(c.Family):
+		family, points = c.Family, 90
+		detail = fmt.Sprintf("Post-quantum key %s, signed with %s, %s.", first(c.Curve, c.PublicKeyAlgorithm), c.SignatureAlgorithm, life)
+		if !c.PQSignature {
+			detail += " The issuer's signature is classical, so the chain is only as strong as that CA key."
+		}
 	case c.Family == "elliptic" && !c.P256:
 		family, points = "elliptic", 70
 		detail = fmt.Sprintf("Elliptic %s %s, %s.", c.Curve, c.SignatureAlgorithm, life)
@@ -313,7 +367,10 @@ func certPoints(c model.CertRecord, standalone bool, now time.Time) (points int,
 		family, points = "elliptic", 50
 		detail = fmt.Sprintf("%s %s, %s.", c.PublicKeyAlgorithm, c.SignatureAlgorithm, life)
 	}
-	if !standalone && family == "pq" {
+	if c.PQSignature && !IsPQ(family) {
+		detail += " The issuer signed it with " + c.SignatureAlgorithm + ", but the certificate's own key is classical and quantum-vulnerable."
+	}
+	if !standalone && IsPQ(family) {
 		points = 90
 	}
 	_ = now
@@ -358,9 +415,9 @@ func classifyPolicy(policy string) (points int, family string, alarm bool, detai
 	switch {
 	case strings.Contains(n, "pq"):
 		if strings.Contains(n, "cnsa2") || strings.Contains(n, "cnsa-2") {
-			return 80, "pq", false, "Policy " + policy + " offers ML-KEM-1024. CNSA 2.0 policies use pure ML-KEM, not a hybrid.", ""
+			return 80, "pq-pure", false, "Policy " + policy + " offers ML-KEM-1024. CNSA 2.0 policies use pure ML-KEM, not a hybrid.", ""
 		}
-		return 90, "pq", false, "Policy " + policy + " offers hybrid post-quantum key exchange.", ""
+		return 90, "pq-hybrid", false, "Policy " + policy + " offers hybrid post-quantum key exchange.", ""
 	case strings.Contains(n, "2016-08") || strings.Contains(n, "2015") || strings.Contains(n, "tls-1-0") || strings.Contains(n, "1-0-2019") || strings.Contains(n, "tlsv1_0"):
 		return 15, "old", true, "Policy " + policy + " is an old TLS stack. ELBSecurityPolicy-2016-08 is what Terraform and the AWS CLI still default to, and it has no post-quantum key exchange.", "Set ssl_policy = \"ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09\"."
 	case strings.Contains(n, "appgwsslpolicy20150501") || strings.Contains(n, "appgwsslpolicy20170401"):
@@ -376,9 +433,9 @@ func classifyKeyAlgo(algo string) (points int, family string, alarm bool, detail
 	n := strings.ToLower(strings.ReplaceAll(algo, "-", "_"))
 	switch {
 	case strings.Contains(n, "kem") || strings.Contains(n, "kyber"):
-		return 75, "pq", false, "Key algorithm " + algo + " is post-quantum key agreement, not a signature.", ""
+		return 75, "pq-pure", false, "Key algorithm " + algo + " is post-quantum key agreement, not a signature.", ""
 	case strings.Contains(n, "ml") && strings.Contains(n, "dsa") || strings.Contains(n, "slh"):
-		return 90, "pq", false, "Key algorithm " + algo + " is a post-quantum signature.", ""
+		return 90, "pq-pure", false, "Key algorithm " + algo + " is a post-quantum signature.", ""
 	case strings.Contains(n, "secp384") || strings.Contains(n, "p_384") || strings.Contains(n, "p384"):
 		return 70, "elliptic", false, "Key algorithm " + algo + " is elliptic P-384.", ""
 	case strings.Contains(n, "prime256") || strings.Contains(n, "secp256") || strings.Contains(n, "p_256") || strings.Contains(n, "p256"):
@@ -439,6 +496,11 @@ func cipherOld(c string) bool {
 	}
 }
 
+// IsPQ reports whether a family is one of the post-quantum families.
+func IsPQ(family string) bool {
+	return family == "pq-hybrid" || family == "pq-pure"
+}
+
 func hasClassicalHalf(n string) bool {
 	return strings.Contains(n, "x25519") || strings.Contains(n, "x448") || strings.Contains(n, "p384") || strings.Contains(n, "secp384") || strings.Contains(n, "nistp384") || strings.Contains(n, "sntrup") || strings.Contains(n, "p256") || strings.Contains(n, "secp256")
 }
@@ -446,7 +508,7 @@ func hasClassicalHalf(n string) bool {
 func sshSig(canon string, bits int) (points int, family string, alarm bool, detail string) {
 	switch {
 	case strings.Contains(canon, "mldsa"):
-		return 90, "pq", false, "Hybrid ML-DSA-44 and Ed25519 signature. Both ends need OpenSSH 10.6."
+		return 90, "pq-hybrid", false, "Hybrid ML-DSA-44 and Ed25519 signature. Both ends need OpenSSH 10.6."
 	case strings.Contains(canon, "ed25519"):
 		return 70, "elliptic", false, "Ed25519 signature. Sound classical key. Quantum-vulnerable. Keep it beside a hybrid key."
 	case strings.Contains(canon, "nistp384") || strings.Contains(canon, "nistp521"):
@@ -545,4 +607,11 @@ func uniq(in []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func first(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

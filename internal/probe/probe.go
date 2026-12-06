@@ -23,6 +23,7 @@ type Options struct {
 	SNI     string
 	Private bool
 	Legacy  bool
+	Groups  bool // ask for each post-quantum group alone (TLS 1.3 only)
 }
 
 // One probes a single target.
@@ -47,8 +48,12 @@ func One(ctx context.Context, raw string, opt Options) (model.Handshake, error) 
 	default:
 		h, err = dialTLS(ctx, t, opt.Timeout, opt.Bundle)
 		if err == nil && opt.Legacy {
-			h.Legacy = legacy(ctx, t, opt)
-			h.AcceptsOld = acceptedLegacy(h.Legacy)
+			h.Legacy = legacy(ctx, t, opt, h.Protocol)
+			h.AcceptsOld, h.AcceptsTLS12 = acceptedLegacy(h.Legacy)
+		}
+		if err == nil && opt.Groups && strings.Contains(h.Protocol, "1.3") {
+			h.GroupTries = groupTries(ctx, t, opt)
+			h.PQGroups = acceptedGroups(h.GroupTries)
 		}
 	}
 	if err != nil && h.Target == "" {
@@ -71,17 +76,19 @@ func finishScore(h *model.Handshake, private bool) {
 	}
 	pub := h.PublicWeb && !private
 	h.Score = score.SessionScore(score.Session{
-		Name:       h.Target,
-		Kind:       h.Mode,
-		Where:      fmt.Sprintf("%s:%d", h.Host, h.Port),
-		Protocol:   h.Protocol,
-		Kex:        h.Group,
-		Cipher:     h.Cipher,
-		Leaf:       leaf,
-		Chain:      h.Certs,
-		PublicWeb:  pub,
-		AcceptsOld: h.AcceptsOld,
-		HostKey:    h.HostKey,
+		Name:         h.Target,
+		Kind:         h.Mode,
+		Where:        fmt.Sprintf("%s:%d", h.Host, h.Port),
+		Protocol:     h.Protocol,
+		Kex:          h.Group,
+		Cipher:       h.Cipher,
+		Leaf:         leaf,
+		Chain:        h.Certs,
+		PublicWeb:    pub,
+		AcceptsOld:   h.AcceptsOld,
+		AcceptsTLS12: h.AcceptsTLS12,
+		PQGroups:     h.PQGroups,
+		HostKey:      h.HostKey,
 	})
 	for i := range h.Certs {
 		covered := time.Time{}
@@ -93,6 +100,17 @@ func finishScore(h *model.Handshake, private bool) {
 }
 
 func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (model.Handshake, error) {
+	if t.StartTLS == "smtp" {
+		offers, err := smtpPreflight(ctx, t.Host, t.Port, opt.Timeout)
+		if err != nil {
+			h := baseHandshake(t)
+			h.Mode = t.Mode
+			return h, err
+		}
+		if !offers {
+			return plaintext(t, "The SMTP server answered EHLO without STARTTLS. Mail on this port stays plaintext."), nil
+		}
+	}
 	bin := Bin(opt.OpenSSL)
 	args := connectArgs(t)
 	if opt.Bundle != "" {
@@ -105,21 +123,34 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 	res := ParseOpenSSL(stdout, stderr)
 	h := baseHandshake(t)
 	h.Mode = t.Mode
+	if !res.Accepted && t.StartTLS != "" && STARTTLSRefused(stdout, stderr) {
+		low := strings.ToLower(stdout + stderr)
+		if strings.Contains(low, "mysql server does not support ssl") {
+			return plaintext(t, "The MySQL server does not support TLS. Traffic on this port stays plaintext."), nil
+		}
+		if t.StartTLS == "smtp" {
+			// EHLO advertised STARTTLS, but the command failed.
+			return h, fmt.Errorf("the SMTP server advertised STARTTLS but the upgrade failed: %s", clip(stderr, 200))
+		}
+		// openssl prints the same text when the server lacks STARTTLS and
+		// when it rejected the session, so this is not proof of plaintext.
+		return h, fmt.Errorf("STARTTLS did not happen. The %s server either does not offer it or rejected the session. Check by hand: openssl s_client -starttls %s -connect %s",
+			strings.ToUpper(t.StartTLS), t.StartTLS, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)))
+	}
 	h.Protocol = res.Protocol
 	h.Cipher = res.Cipher
 	h.Group = res.Group
-	h.VerifyOK = res.VerifyOK
-	h.VerifyError = res.VerifyError
-	h.HostnameOK = res.VerifyOK && t.SNI != ""
-	h.PublicWeb = res.VerifyOK
 	if res.PEM != "" {
 		certs, perr := certinfo.ParsePEM([]byte(res.PEM))
-		if perr == nil {
-			fetched, more := fetchAIA(ctx, certs)
-			h.Fetched = fetched
-			certs = append(certs, more...)
-			h.Certs = records(certs, t.Display)
+		if perr == nil && len(certs) > 0 {
+			// Verify in Go, like the direct TLS path, so the hostname is
+			// really checked and a --bundle anchor is not counted as public.
+			settleChain(ctx, &h, certs, t, opt.Bundle)
 		}
+	}
+	if len(h.Certs) == 0 {
+		h.VerifyOK = false
+		h.VerifyError = firstNonEmpty(res.VerifyError, "no certificate")
 	}
 	if !res.Accepted {
 		msg := clip(stderr, 300)
@@ -132,20 +163,46 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 		return h, fmt.Errorf("handshake failed: %s", msg)
 	}
 	if withLegacy && opt.Legacy {
-		h.Legacy = legacy(ctx, t, opt)
-		h.AcceptsOld = acceptedLegacy(h.Legacy)
+		h.Legacy = legacy(ctx, t, opt, h.Protocol)
+		h.AcceptsOld, h.AcceptsTLS12 = acceptedLegacy(h.Legacy)
+	}
+	if withLegacy && opt.Groups && strings.Contains(h.Protocol, "1.3") {
+		h.GroupTries = groupTries(ctx, t, opt)
+		h.PQGroups = acceptedGroups(h.GroupTries)
 	}
 	return h, nil
 }
 
-func legacy(ctx context.Context, t Target, opt Options) []model.LegacyTry {
+func plaintext(t Target, detail string) model.Handshake {
+	h := baseHandshake(t)
+	h.Mode = t.Mode
+	h.Protocol = "plaintext"
+	h.Score = score.PlainScore(t.Display, t.StartTLS, net.JoinHostPort(t.Host, strconv.Itoa(t.Port)), detail)
+	return h
+}
+
+// Names of the legacy tries that need more than the name to report.
+const (
+	tryCBC    = "AES128-SHA"
+	tryRSAKex = "RSA key exchange"
+	tryTLS12  = "TLSv1.2"
+)
+
+// legacy asks for old protocols and ciphers one at a time. negotiated is
+// the protocol of the normal handshake; TLS 1.2 is tried only after 1.3.
+func legacy(ctx context.Context, t Target, opt Options, negotiated string) []model.LegacyTry {
 	bin := Bin(opt.OpenSSL)
 	tries := []struct {
 		name, flag, cipher string
 	}{
 		{"TLSv1.0", "-tls1", "DEFAULT:@SECLEVEL=0"},
 		{"TLSv1.1", "-tls1_1", "DEFAULT:@SECLEVEL=0"},
-		{"AES128-SHA", "-tls1_2", "AES128-SHA:AES256-SHA:DES-CBC3-SHA:@SECLEVEL=0"},
+		{tryCBC, "-tls1_2", "AES128-SHA:AES256-SHA:DES-CBC3-SHA:@SECLEVEL=0"},
+		// Static RSA key exchange with AEAD ciphers: no forward secrecy.
+		{tryRSAKex, "-tls1_2", "AES256-GCM-SHA384:AES128-GCM-SHA256:AES256-SHA256:AES128-SHA256:@SECLEVEL=0"},
+	}
+	if strings.Contains(negotiated, "1.3") {
+		tries = append(tries, struct{ name, flag, cipher string }{tryTLS12, "-tls1_2", ""})
 	}
 	var out []model.LegacyTry
 	each := opt.Timeout
@@ -153,11 +210,20 @@ func legacy(ctx context.Context, t Target, opt Options) []model.LegacyTry {
 		each = 8 * time.Second
 	}
 	for _, tr := range tries {
-		args := connectArgs(t, tr.flag, "-cipher", tr.cipher)
+		args := connectArgs(t, tr.flag)
+		if tr.cipher != "" {
+			args = connectArgs(t, tr.flag, "-cipher", tr.cipher)
+		}
 		stdout, stderr, runErr := runOpenSSL(ctx, bin, args, each)
 		if opensslMissing(runErr) {
 			out = append(out, model.LegacyTry{Name: tr.name, Error: "openssl is not installed"})
 			break
+		}
+		// LibreSSL has no security levels and rejects the whole cipher
+		// string, which would make every legacy try look refused.
+		if strings.Contains(stderr, "error setting cipher list") && strings.Contains(tr.cipher, ":@SECLEVEL=0") {
+			args = connectArgs(t, tr.flag, "-cipher", strings.TrimSuffix(tr.cipher, ":@SECLEVEL=0"))
+			stdout, stderr, _ = runOpenSSL(ctx, bin, args, each)
 		}
 		res := ParseOpenSSL(stdout, stderr)
 		ok := res.Accepted && versionMatches(tr.flag, res.Protocol)
@@ -184,26 +250,32 @@ func versionMatches(flag, protocol string) bool {
 	}
 }
 
-func acceptedLegacy(tries []model.LegacyTry) []string {
-	var out []string
+// acceptedLegacy lists the old cryptography a server accepted, and says
+// whether it also accepted TLS 1.2 (modern, but with no ML-KEM).
+func acceptedLegacy(tries []model.LegacyTry) (old []string, tls12 bool) {
 	for _, tr := range tries {
-		if tr.Accepted {
-			name := tr.Name
-			if tr.Cipher != "" && tr.Name == "AES128-SHA" {
-				name = tr.Cipher
-			}
-			out = append(out, name)
+		if !tr.Accepted {
+			continue
+		}
+		switch tr.Name {
+		case tryTLS12:
+			tls12 = true
+		case tryCBC, tryRSAKex:
+			// Both cipher lists hold only static RSA key exchange suites.
+			old = append(old, first(tr.Cipher, tr.Name)+" (RSA key exchange)")
+		default:
+			old = append(old, tr.Name)
 		}
 	}
-	return out
+	return old, tls12
 }
 
 func probeRedis(ctx context.Context, t Target, opt Options) (model.Handshake, error) {
 	h, err := dialTLS(ctx, t, opt.Timeout, opt.Bundle)
 	if err == nil {
 		if opt.Legacy {
-			h.Legacy = legacy(ctx, t, opt)
-			h.AcceptsOld = acceptedLegacy(h.Legacy)
+			h.Legacy = legacy(ctx, t, opt, h.Protocol)
+			h.AcceptsOld, h.AcceptsTLS12 = acceptedLegacy(h.Legacy)
 		}
 		return h, nil
 	}

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Target is one remote service to probe.
@@ -28,8 +29,10 @@ func Parse(raw, sni string) (Target, error) {
 	if raw == "" {
 		return Target{}, fmt.Errorf("empty target")
 	}
-	if strings.ContainsAny(raw, " \t\r\n") {
-		return Target{}, fmt.Errorf("refusing target %q: it contains whitespace", raw)
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return Target{}, fmt.Errorf("refusing target %q: it contains whitespace or a control character", raw)
+		}
 	}
 	t := Target{Raw: raw, Display: raw}
 	if strings.Contains(raw, "://") {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jverhoeks/postquantum/internal/cloud"
@@ -34,6 +35,9 @@ type Options struct {
 	SNI     string
 	Private bool
 	Public  bool
+	Jobs    int // probes run at once; 0 means 8
+	// Color is auto, always, never or plain (the classic line format).
+	Color string
 }
 
 // NewRun starts a document. Passphrase arguments are redacted.
@@ -68,6 +72,8 @@ func Finish(run *model.Run, opt Options) (int, error) {
 		if path != "" {
 			fmt.Fprintf(os.Stderr, "saved %s\n", path)
 		}
+	} else if pretty, st := report.Decide(opt.Color, os.Stdout); pretty {
+		report.WritePretty(os.Stdout, run, st)
 	} else {
 		report.Write(os.Stdout, run)
 	}
@@ -101,8 +107,8 @@ func addScore(run *model.Run, title string, s model.Score) {
 		return
 	}
 	run.AddScore(s)
-	f := report.Finding(s)
-	add(run, title, f.Level, f.Subject, f.Detail)
+	i := section(run, title)
+	run.Sections[i].Findings = append(run.Sections[i].Findings, report.Finding(s))
 }
 
 func catalog(run *model.Run) {
@@ -216,6 +222,9 @@ func keys(run *model.Run, dir string) {
 		level := "info"
 		if strings.Contains(n, "@openssh.com") {
 			level = "fail"
+		}
+		if strings.Contains(n, "holds a private key") {
+			level = "warn"
 		}
 		add(run, "SSH keys", level, "keys", n)
 	}
@@ -405,13 +414,69 @@ func Probe(ctx context.Context, targets []string, opt Options) *model.Run {
 		add(run, "Probes", "warn", "probe", "Give at least one target.")
 		return run
 	}
+	var list []string
 	for _, raw := range targets {
-		h, err := probe.One(ctx, raw, probeOpt(opt, true))
-		if err != nil {
-			if h.Target == "" {
-				h.Target = raw
+		mx, n, ok, err := probe.ExpandMX(ctx, raw)
+		switch {
+		case !ok:
+			list = append(list, raw)
+		case err != nil:
+			add(run, "Probes", "warn", raw, err.Error())
+		default:
+			if n != "" {
+				add(run, "Probes", "info", raw, n)
 			}
-			add(run, "Probes", "warn", h.Target, err.Error())
+			list = append(list, mx...)
+		}
+	}
+
+	type result struct {
+		h   model.Handshake
+		err error
+	}
+	results := make([]result, len(list))
+	jobs := opt.Jobs
+	if jobs <= 0 {
+		jobs = 8
+	}
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	var prog *report.Progress
+	if len(list) > 0 && opt.Color != "plain" && report.IsTerminal(os.Stderr) {
+		prog = report.NewProgress(os.Stderr, "probing", len(list))
+	}
+	for i, raw := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[i] = result{model.Handshake{Target: raw}, ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			h, err := probe.One(ctx, raw, probeOpt(opt, true))
+			results[i] = result{h, err}
+			if prog != nil {
+				prog.Step(raw)
+			}
+		}()
+	}
+	wg.Wait()
+	if prog != nil {
+		prog.Done()
+	}
+
+	// run is not safe for concurrent use, so results are absorbed here in
+	// the order the targets were given.
+	for i, r := range results {
+		h := r.h
+		if r.err != nil {
+			if h.Target == "" {
+				h.Target = list[i]
+			}
+			add(run, "Probes", "warn", h.Target, r.err.Error())
 			if h.Score.Name != "" {
 				absorb(run, h)
 			}
@@ -431,8 +496,12 @@ func absorb(run *model.Run, h model.Handshake) {
 	for _, c := range h.Certs {
 		run.AddCert(c)
 	}
-	if len(h.Fetched) > 0 {
-		add(run, "Probes", "info", h.Target+" issuer", "Fetched "+strings.Join(h.Fetched, " "))
+	switch {
+	case len(h.MissingIssuers) > 0:
+		add(run, "Probes", "warn", h.Target+" chain", "The server does not send the intermediate "+strings.Join(h.MissingIssuers, ", ")+
+			". Browsers fill the gap, but many other clients (curl, Java, Go, OpenSSL-based tools) fail to verify. Serve the full chain, such as fullchain.pem.")
+	case len(h.Fetched) > 0 && !h.VerifyOK:
+		add(run, "Probes", "info", h.Target+" issuer", "Fetched "+strings.Join(h.Fetched, " ")+" and the chain still does not verify.")
 	}
 }
 
@@ -448,6 +517,7 @@ func probeOpt(opt Options, legacy bool) probe.Options {
 		SNI:     opt.SNI,
 		Private: opt.Private,
 		Legacy:  legacy,
+		Groups:  legacy,
 	}
 }
 

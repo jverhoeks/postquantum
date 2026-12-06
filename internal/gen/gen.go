@@ -3,6 +3,7 @@
 package gen
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -254,7 +255,7 @@ func Cert(opt CertOptions) (CertResult, error) {
 		if opt.CACert == "" || opt.CAKey == "" {
 			return CertResult{}, fmt.Errorf("pass both --ca-cert and --ca-key")
 		}
-		parent, signer, err = loadCA(opt.CACert, opt.CAKey, pass)
+		parent, signer, err = loadCA(opt.CACert, opt.CAKey, pass, opt.OpenSSL)
 		if err != nil {
 			return CertResult{}, err
 		}
@@ -266,8 +267,8 @@ func Cert(opt CertOptions) (CertResult, error) {
 	name := opt.Name
 	if name == "" {
 		name = strings.ReplaceAll(cn, "*", "wildcard")
-		name = strings.ReplaceAll(name, " ", "-")
 	}
+	name = safeName(name)
 	dir := "."
 	if opt.Out != "" {
 		dir = opt.Out
@@ -291,16 +292,19 @@ func Cert(opt CertOptions) (CertResult, error) {
 		return CertResult{}, err
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(crtPath, crtPEM, 0o644); err != nil {
-		return CertResult{}, err
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		return CertResult{}, err
-	}
 	if pass != "" {
-		if err := encryptKey(keyPath, opt.OpenSSL, pass); err != nil {
+		// Encrypt in memory through openssl's stdin and stdout, so the
+		// plaintext key never touches the disk.
+		keyPEM, err = encryptKey(keyPEM, opt.OpenSSL, pass)
+		if err != nil {
 			return CertResult{}, err
 		}
+	}
+	if err := writePrivate(keyPath, keyPEM, opt.Force); err != nil {
+		return CertResult{}, err
+	}
+	if err := os.WriteFile(crtPath, crtPEM, 0o644); err != nil {
+		return CertResult{}, err
 	}
 	doc := map[string]any{
 		"alg": alg, "cn": cn, "sans": opt.SANs, "days": days, "ca": opt.CA, "usage": opt.Usage,
@@ -412,7 +416,7 @@ func addSAN(tmpl *x509.Certificate, san string) error {
 	return nil
 }
 
-func loadCA(certPath, keyPath, pass string) (*x509.Certificate, crypto.Signer, error) {
+func loadCA(certPath, keyPath, pass, bin string) (*x509.Certificate, crypto.Signer, error) {
 	cb, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, nil, err
@@ -429,7 +433,7 @@ func loadCA(certPath, keyPath, pass string) (*x509.Certificate, crypto.Signer, e
 		if pass == "" {
 			return nil, nil, fmt.Errorf("%s is encrypted. Pass --passphrase or set PQCHECK_PASSPHRASE", keyPath)
 		}
-		kb, err = decryptKey(kb, pass)
+		kb, err = decryptKey(kb, pass, bin)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -446,7 +450,13 @@ func parseSigner(pemBytes []byte) (crypto.Signer, error) {
 	if block == nil {
 		return nil, fmt.Errorf("no PEM private key")
 	}
-	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	der := block.Bytes
+	if seedOnly, ok, err := mldsaSeedOnly(der); err != nil {
+		return nil, err
+	} else if ok {
+		der = seedOnly
+	}
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		s, ok := k.(crypto.Signer)
 		if !ok {
 			return nil, fmt.Errorf("key does not sign")
@@ -462,48 +472,80 @@ func parseSigner(pemBytes []byte) (crypto.Signer, error) {
 	return nil, fmt.Errorf("unrecognized private key")
 }
 
-func decryptKey(pemBytes []byte, pass string) ([]byte, error) {
-	in, err := os.CreateTemp("", "pqcheck-key-*")
+// decryptKey turns an encrypted PKCS#8 PEM into plaintext PEM in memory.
+// Input and output go through openssl's stdin and stdout.
+func decryptKey(pemBytes []byte, pass, bin string) ([]byte, error) {
+	out, err := opensslPkey(bin, pemBytes, pass, "-passin", "env:PQCHECK_PASSPHRASE")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("openssl could not decrypt the CA key: %w", err)
 	}
-	defer os.Remove(in.Name())
-	if _, err := in.Write(pemBytes); err != nil {
-		return nil, err
-	}
-	in.Close()
-	out, err := os.CreateTemp("", "pqcheck-key-out-*")
-	if err != nil {
-		return nil, err
-	}
-	out.Close()
-	defer os.Remove(out.Name())
-	cmd := exec.Command("openssl", "pkey", "-in", in.Name(), "-out", out.Name(), "-passin", "env:PQCHECK_PASSPHRASE")
-	cmd.Env = append(os.Environ(), "PQCHECK_PASSPHRASE="+pass)
-	msg, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("openssl could not decrypt the CA key: %v: %s", err, strings.TrimSpace(string(msg)))
-	}
-	return os.ReadFile(out.Name())
+	return out, nil
 }
 
-func encryptKey(path, bin, pass string) error {
+// encryptKey returns the key as an AES-256 encrypted PKCS#8 PEM.
+func encryptKey(pemBytes []byte, bin, pass string) ([]byte, error) {
+	out, err := opensslPkey(bin, pemBytes, pass, "-aes-256-cbc", "-passout", "env:PQCHECK_PASSPHRASE")
+	if err != nil {
+		return nil, fmt.Errorf("openssl could not encrypt the key: %w", err)
+	}
+	if !bytesHas(out, "ENCRYPTED PRIVATE KEY") {
+		return nil, fmt.Errorf("openssl did not return an encrypted key")
+	}
+	return out, nil
+}
+
+func opensslPkey(bin string, in []byte, pass string, args ...string) ([]byte, error) {
 	if bin == "" {
 		bin = "openssl"
 	}
-	tmp := path + ".plain"
-	if err := os.Rename(path, tmp); err != nil {
+	cmd := exec.Command(bin, append([]string{"pkey"}, args...)...)
+	cmd.Env = append(os.Environ(), "PQCHECK_PASSPHRASE="+pass)
+	cmd.Stdin = bytes.NewReader(in)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+// writePrivate creates the key file with mode 0600. With force, an old file
+// is removed first so its mode and owner are not inherited.
+func writePrivate(path string, data []byte, force bool) error {
+	if force {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
 		return err
 	}
-	cmd := exec.Command(bin, "pkey", "-in", tmp, "-out", path, "-aes-256-cbc", "-passout", "env:PQCHECK_PASSPHRASE")
-	cmd.Env = append(os.Environ(), "PQCHECK_PASSPHRASE="+pass)
-	msg, err := cmd.CombinedOutput()
-	if err != nil {
-		_ = os.Rename(tmp, path)
-		return fmt.Errorf("openssl could not encrypt the key: %v: %s", err, strings.TrimSpace(string(msg)))
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
 	}
-	_ = os.Remove(tmp)
-	return os.Chmod(path, 0o600)
+	return f.Close()
+}
+
+// safeName keeps a file name inside the output directory.
+func safeName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), ".-")
+	if out == "" {
+		return "pqcheck"
+	}
+	return out
 }
 
 func passphrase(flag string, none bool) (string, error) {

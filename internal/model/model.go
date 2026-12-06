@@ -4,7 +4,8 @@ package model
 
 import "time"
 
-const Version = "0.1.0"
+// Version is set at build time with -ldflags "-X github.com/jverhoeks/postquantum/internal/model.Version=v1.2.3".
+var Version = "0.1.0-dev"
 
 // Chrome stops trusting public CA keys that use ECDSA P-256 on this day.
 var ChromeP256Deadline = time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC)
@@ -17,7 +18,7 @@ var NamedP256Roots = []string{
 }
 
 // Score is the encryption grade for one service, certificate, key, or Terraform resource.
-// Family is pq, elliptic, rsa, or old. Alarm is set when the negotiated
+// Family is pq-hybrid, pq-pure, elliptic, rsa, or old. Alarm is set when the negotiated
 // cryptography is old or the peer still accepts old protocols or ciphers.
 type Score struct {
 	Name    string   `json:"name"`
@@ -109,12 +110,24 @@ type Handshake struct {
 	Certs          []CertRecord `json:"certs,omitempty"`
 	Legacy         []LegacyTry  `json:"legacy,omitempty"`
 	AcceptsOld     []string     `json:"accepts_old,omitempty"`
+	GroupTries     []GroupTry   `json:"group_tries,omitempty"`
+	PQGroups       []string     `json:"pq_groups,omitempty"`
 	Fetched        []string     `json:"fetched,omitempty"`
+	MissingIssuers []string     `json:"missing_issuers,omitempty"` // intermediates the server did not send
+	AcceptsTLS12   bool         `json:"accepts_tls12,omitempty"`   // also accepts TLS 1.2 when 1.3 was negotiated
 	ServerAlgos    []string     `json:"server_algos,omitempty"`
 	ClientAlgos    []string     `json:"client_algos,omitempty"`
 	RemoteSoftware string       `json:"remote_software,omitempty"`
 	HostKey        string       `json:"host_key,omitempty"`
 	Score          Score        `json:"score"`
+}
+
+// GroupTry is one TLS 1.3 handshake that offered a single post-quantum group.
+type GroupTry struct {
+	Name     string `json:"name"`
+	Family   string `json:"family"`
+	Accepted bool   `json:"accepted"`
+	Error    string `json:"error,omitempty"`
 }
 
 // SSHKey is a local public key. Private key bytes are never stored.
@@ -175,6 +188,10 @@ type Finding struct {
 	Code    string `json:"code"`
 	Subject string `json:"subject"`
 	Detail  string `json:"detail"`
+	// Set for a finding built from a score, for the terminal layout.
+	Name    string   `json:"name,omitempty"`
+	Points  int      `json:"points,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 // Section is a headed group of findings.

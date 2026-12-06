@@ -86,7 +86,7 @@ func Write(w io.Writer, run *model.Run) {
 	}
 	if run.Summary != nil {
 		fmt.Fprintf(w, "\nsummary  scores %d", run.Summary["scores"])
-		for _, k := range []string{"alarm", "good", "mixed", "pq", "elliptic", "rsa", "old"} {
+		for _, k := range []string{"alarm", "good", "mixed", "pq-hybrid", "pq-pure", "elliptic", "rsa", "old"} {
 			if run.Summary[k] > 0 {
 				fmt.Fprintf(w, "  %s %d", k, run.Summary[k])
 			}
@@ -109,5 +109,8 @@ func Finding(s model.Score) model.Finding {
 		Code:    s.Family,
 		Subject: subject,
 		Detail:  strings.Join(s.Reasons, " "),
+		Name:    s.Name,
+		Points:  s.Points,
+		Reasons: s.Reasons,
 	}
 }

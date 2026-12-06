@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: lint and race tests
+        run: make check
+      - name: govulncheck
+        run: make vuln
+      - name: fuzz (short)
+        run: make fuzz FUZZTIME=5s
+
+  # macOS with Homebrew OpenSSL 3.5+, so the ML-KEM end-to-end probes run.
+  # PQCHECK_REQUIRE_PQ=1 turns their skip into a failure.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: openssl
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "PQCHECK_OPENSSL=$(brew --prefix openssl@3)/bin/openssl" >> "$GITHUB_ENV"
+          "$(brew --prefix openssl@3)/bin/openssl" version
+      - name: race tests
+        env:
+          PQCHECK_REQUIRE_PQ: "1"
+        run: make race
+      - name: end-to-end probes
+        env:
+          PQCHECK_REQUIRE_PQ: "1"
+        run: make e2e
