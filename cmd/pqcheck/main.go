@@ -96,6 +96,12 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 			path = args[1]
 		}
 		return command.Finish(command.Terraform(path), opt)
+	case "deps":
+		path := "."
+		if len(args) > 1 {
+			path = args[1]
+		}
+		return command.Finish(command.Deps(path), opt)
 	case "cloud":
 		if len(args) < 2 {
 			return 2, fmt.Errorf("cloud needs status, aws, or azure")
@@ -503,6 +509,7 @@ Usage:
   pqcheck certs [PATH...]
   pqcheck roots [TARGET|FILE...]
   pqcheck terraform [PATH]
+  pqcheck deps [PATH]   (go, npm, Python and Rust lockfiles)
   pqcheck cloud status|aws|azure
   pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
   pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]

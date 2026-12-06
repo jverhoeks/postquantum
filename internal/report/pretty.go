@@ -177,7 +177,7 @@ func (p pen) table(t model.Table) {
 		cells := make([]string, len(r))
 		copy(cells, r)
 		line := padRow(cells, widths)
-		if len(cells) > 0 && p.color {
+		if len(cells) > 0 && p.color && len(t.Columns) > 0 && t.Columns[0] == "ID" {
 			// Dim the ID column only; widths are counted before colouring.
 			id := cells[0]
 			line = p.c(dim, id) + line[len(id):]

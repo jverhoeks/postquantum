@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jverhoeks/postquantum/internal/cloud"
+	"github.com/jverhoeks/postquantum/internal/deps"
 	"github.com/jverhoeks/postquantum/internal/gen"
 	"github.com/jverhoeks/postquantum/internal/model"
 	"github.com/jverhoeks/postquantum/internal/probe"
@@ -832,4 +833,54 @@ func redactURL(s string) string {
 		return scheme + "://[redacted]@" + rest[i+1:]
 	}
 	return s
+}
+
+var depSection = map[string]string{
+	"go": "Go", "npm": "Node.js and npm", "node": "Node.js and npm",
+	"pypi": "Python", "cargo": "Rust",
+}
+
+// Deps grades the crypto libraries and runtimes pinned in lockfiles.
+func Deps(path string) *model.Run {
+	if path == "" {
+		path = "."
+	}
+	run := NewRun("deps", []string{path})
+	note(run, "Dependencies", "Reads go.mod, package-lock.json, package.json engines, .nvmrc, Cargo.lock, poetry.lock, uv.lock, pdm.lock, Pipfile.lock and pinned requirements*.txt. Nothing is installed or fetched.")
+	note(run, "Dependencies", "A library in a lockfile is not proof the code uses it, and an unknown library is not graded. Support table checked "+deps.AsOf+".")
+	rep, err := deps.Scan(path)
+	if err != nil {
+		add(run, "Dependencies", "warn", scan.DisplayPath(path), err.Error())
+		return run
+	}
+	for _, s := range rep.Skipped {
+		add(run, "Dependencies", "info", "skipped", s)
+	}
+	if len(rep.Files) == 0 {
+		add(run, "Dependencies", "info", scan.DisplayPath(path), "No lockfiles found.")
+		return run
+	}
+	add(run, "Dependencies", "info", fmt.Sprintf("%d file(s)", len(rep.Files)), strings.Join(rep.Files, ", "))
+	if len(rep.Results) == 0 {
+		add(run, "Dependencies", "info", "no crypto libraries", "None of the libraries in the support table are pinned here.")
+	}
+	t := model.Table{
+		Title:   "Dependencies to update",
+		Note:    "Presence is not use. Only a security floor (warn) changes the exit code, and only with --strict.",
+		Columns: []string{"Package", "Version", "Need", "File"},
+	}
+	for _, r := range rep.Results {
+		title := depSection[r.Eco]
+		if title == "" {
+			title = "Dependencies"
+		}
+		add(run, title, r.Level, r.Name+" "+r.Version+"  "+r.File, r.Detail+" Source: "+r.Source)
+		if r.Level == "watch" || r.Level == "warn" {
+			t.Rows = append(t.Rows, []string{r.Name, r.Version, r.Need, r.File})
+		}
+	}
+	if len(t.Rows) > 0 {
+		run.Tables = append(run.Tables, t)
+	}
+	return run
 }

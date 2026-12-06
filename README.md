@@ -42,6 +42,7 @@ pqcheck ssh [DIR]
 pqcheck certs [PATH...]
 pqcheck roots [TARGET|FILE...]
 pqcheck terraform [PATH]
+pqcheck deps [PATH]
 pqcheck cloud status|aws|azure
 pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
 pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]
@@ -152,6 +153,30 @@ watch ~/.ssh/svc.pub  PEM rsa 2048  SHA256:...  rsa 50 mixed
 Keys are parsed in Go, not with `ssh-keygen`. Only the file and line, key type, size and fingerprint are printed. The key comment is kept in the JSON run file only. A line that is not a public key is counted ("2 line(s) are not OpenSSH public keys"), never echoed. A PEM `PUBLIC KEY` (for example a key-pair login to a database service) is graded and marked as not usable by ssh. A file named `.pub` that holds a private key is a `warn`, and its contents are not shown. For an OpenSSH private key with no `.pub`, only the public half in its unencrypted header is read, so no passphrase is needed. `authorized_keys` lines with options such as `from=` or `command=` are read too. Ed25519 is `elliptic` and not an alarm. RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
 
 Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` with an Ed25519 host key, and is an alarm because GitHub still offers `ssh-rsa`.
+
+### Dependencies
+
+`pqcheck deps [PATH]` walks a directory for lockfiles and grades the crypto libraries and runtimes pinned in them. It reads files only: nothing is installed, resolved or fetched.
+
+| Ecosystem | Files read |
+|---|---|
+| Go | `go.mod`: the `go` line, `require` lines, and `godebug tlsmlkem=0` (which turns PQ key exchange off) |
+| Node.js | `package-lock.json` (v1, v2, v3), `npm-shrinkwrap.json`, `package.json` `engines.node`, `.nvmrc`, `.node-version` |
+| Python | `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, pinned `name==version` lines in `requirements*.txt` |
+| Rust | `Cargo.lock` |
+
+`node_modules`, `vendor`, `.venv`, `venv`, `target`, `.git`, `__pycache__` and `.tox` are skipped.
+
+Each library in the support table gets one of:
+
+- `ok`: this version supports post-quantum algorithms, with what later versions add.
+- `watch`: upgrade to the version shown, or the library has no PQ support and should be replaced. A library that depends on another is checked against it too: paramiko 5.1 needs cryptography 48, and rustls only has PQ with the aws-lc-rs provider, not ring.
+- `info`: support depends on a backend (liboqs, the system OpenSSL), or the name is not the library people expect (`oqs` on PyPI is not Open Quantum Safe).
+- `warn`: a version below a security floor. Today this is only liboqs-python before 0.16.0.2 (GHSA-w696-4vrr-x6x3).
+
+The table covers Go (the toolchain, x/crypto, circl, liboqs-go), Python (cryptography, pyOpenSSL, liboqs-python, pqcrypto, kyber-py, dilithium-py, asyncssh, paramiko, pycryptodome, pycryptodomex, PyNaCl), npm (Node.js, @noble/post-quantum, mlkem, crystals-kyber, node-forge, ssh2, jose) and Rust (rustls, rustls-post-quantum, aws-lc-rs, ring, ml-kem, ml-dsa, slh-dsa, pqcrypto, oqs, russh, openssl, libcrux). Every row has a source link to a changelog or release note and was checked on 6 December 2026. A library not in the table is not graded.
+
+A lockfile entry is not proof that the code uses the library. Only a `warn` changes the exit code, and only with `--strict`. "Dependencies to update" at the end lists every `watch` and `warn` with the version to move to.
 
 ## Scores
 
