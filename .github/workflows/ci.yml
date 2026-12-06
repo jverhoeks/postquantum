@@ -24,8 +24,9 @@ jobs:
       - name: fuzz (short)
         run: make fuzz FUZZTIME=5s
 
-  # macOS with Homebrew OpenSSL 3.5+, so the ML-KEM end-to-end probes run.
-  # PQCHECK_REQUIRE_PQ=1 turns their skip into a failure.
+  # The end-to-end probes run in-process on both jobs. macOS adds Homebrew
+  # OpenSSL 3.5+ for the openssl fallback test (pure ML-KEM-768);
+  # PQCHECK_REQUIRE_PQ=1 turns its skip into a failure.
   macos:
     runs-on: macos-latest
     steps:

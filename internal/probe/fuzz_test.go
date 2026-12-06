@@ -2,6 +2,7 @@ package probe
 
 import (
 	"bufio"
+	"bytes"
 	"net"
 	"strings"
 	"testing"
@@ -57,11 +58,60 @@ func FuzzParseOpenSSL(f *testing.F) {
 	})
 }
 
-func FuzzParseSSHDebug(f *testing.F) {
-	f.Add("debug1: kex: algorithm: mlkem768x25519-sha256\ndebug1: kex: host key algorithm: ssh-ed25519\n")
-	f.Add("debug2: peer server KEXINIT proposal\ndebug2: KEX algorithms: curve25519-sha256,diffie-hellman-group1-sha1\n")
-	f.Fuzz(func(t *testing.T, text string) {
-		_ = ParseSSHDebug(text)
+func FuzzParseKEXINIT(f *testing.F) {
+	f.Add(kexinit("mlkem768x25519-sha256,ext-info-s", "ssh-ed25519", "aes128-ctr", "aes128-ctr"))
+	f.Add([]byte{20})
+	f.Fuzz(func(t *testing.T, p []byte) {
+		_, _ = ParseKEXINIT(p)
+	})
+}
+
+// readSSHBanner and readSSHPacket read straight from the server, so both
+// must stop at their caps on any input.
+func FuzzSSHBanner(f *testing.F) {
+	f.Add([]byte("motd\r\nSSH-2.0-OpenSSH_10.2\r\n\x00\x00\x00\x0c\x04\x14abcdefg"))
+	f.Add([]byte("SSH-2.0-x\n\xff\xff\xff\xff\x00"))
+	f.Fuzz(func(t *testing.T, in []byte) {
+		rd := bufio.NewReaderSize(bytes.NewReader(in), 4096)
+		if _, err := readSSHBanner(rd); err != nil {
+			return
+		}
+		p, err := readSSHPacket(rd)
+		if err == nil && len(p) > maxSSHPacket {
+			t.Fatalf("payload of %d bytes", len(p))
+		}
+	})
+}
+
+func FuzzLDAPResult(f *testing.F) {
+	f.Add([]byte{0x30, 0x0c, 0x02, 0x01, 0x01, 0x78, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00})
+	f.Add([]byte{0x30, 0x84, 0xff, 0xff, 0xff, 0xff})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		msg, err := readBER(bytes.NewReader(in), 0x30, 8192)
+		if err != nil {
+			return
+		}
+		if len(msg) > 8192 {
+			t.Fatalf("BER body of %d bytes", len(msg))
+		}
+		_, _ = ldapResultCode(msg)
+	})
+}
+
+func FuzzMySQLHandshake(f *testing.F) {
+	f.Add([]byte("\x0a8.4.0\x00\x01\x00\x00\x00abcdefgh\x00\xff\xff\x21\x02\x00\xff\xff"))
+	f.Add([]byte("\xff\x10\x04Host is blocked"))
+	f.Fuzz(func(t *testing.T, p []byte) {
+		_, _, _ = mysqlServerCaps(p)
+		_, _, _ = readMySQLPacket(bytes.NewReader(p))
+	})
+}
+
+func FuzzIMAPTagged(f *testing.F) {
+	f.Add("* CAPABILITY IMAP4rev1 STARTTLS\r\na1 OK done\r\n")
+	f.Add(strings.Repeat("* x\r\n", 200))
+	f.Fuzz(func(t *testing.T, in string) {
+		_, _, _ = imapTagged(bufio.NewReaderSize(strings.NewReader(in), 4096), "a1")
 	})
 }
 

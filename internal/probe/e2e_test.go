@@ -3,15 +3,17 @@ package probe
 // End-to-end probes against TLS and SMTP servers on 127.0.0.1. They need no
 // network and no committed keys: the certificate is made per test run.
 //
-// The checks that ask openssl for ML-KEM groups need OpenSSL 3.5 or later.
-// They skip without it, unless PQCHECK_REQUIRE_PQ=1, which turns the skip
-// into a failure so a CI job with a capable openssl cannot pass silently.
+// The probes run in-process with Go's crypto/tls and need no openssl. Only
+// the openssl fallback test does: it needs OpenSSL 3.5 or later, and skips
+// without it unless PQCHECK_REQUIRE_PQ=1, which turns the skip into a
+// failure so a CI job with a capable openssl cannot pass silently.
 
 import (
 	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -29,16 +31,6 @@ import (
 	"testing"
 	"time"
 )
-
-// anyOpenSSL is any openssl or LibreSSL binary, for the legacy tries.
-func anyOpenSSL(t *testing.T) string {
-	t.Helper()
-	bin := Bin("")
-	if _, err := exec.LookPath(bin); err != nil {
-		t.Skip("no openssl on PATH")
-	}
-	return bin
-}
 
 // pqOpenSSL is an openssl that can do ML-KEM key exchange.
 func pqOpenSSL(t *testing.T) string {
@@ -135,7 +127,6 @@ func hasAction(actions []string, sub string) bool {
 }
 
 func TestE2EHybridServer(t *testing.T) {
-	bin := pqOpenSSL(t)
 	cert, bundle := serverCert(t)
 	port := serve(t, tlsHandler(&tls.Config{
 		Certificates:     []tls.Certificate{cert},
@@ -143,13 +134,13 @@ func TestE2EHybridServer(t *testing.T) {
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.MLKEM1024, tls.X25519},
 	}))
 	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true, Groups: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true, Groups: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(h.Protocol, "1.3") || h.Group != "X25519MLKEM768" {
-		t.Fatalf("negotiated %s %s", h.Protocol, h.Group)
+	if !strings.Contains(h.Protocol, "1.3") || h.Group != "X25519MLKEM768" || h.Engine != "go" {
+		t.Fatalf("negotiated %s %s with %s", h.Protocol, h.Group, h.Engine)
 	}
 	if h.Score.Family != "pq-hybrid" || h.Score.Alarm {
 		t.Fatalf("score %+v", h.Score)
@@ -171,7 +162,6 @@ func TestE2EHybridServer(t *testing.T) {
 }
 
 func TestE2EClassicalServer(t *testing.T) {
-	bin := pqOpenSSL(t)
 	cert, bundle := serverCert(t)
 	port := serve(t, tlsHandler(&tls.Config{
 		Certificates:     []tls.Certificate{cert},
@@ -179,7 +169,7 @@ func TestE2EClassicalServer(t *testing.T) {
 		CurvePreferences: []tls.CurveID{tls.X25519},
 	}))
 	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true, Groups: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true, Groups: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,9 +186,8 @@ func TestE2EClassicalServer(t *testing.T) {
 }
 
 // A server that still takes TLS 1.0 is an alarm. This runs with LibreSSL
-// too, since the legacy tries need no ML-KEM.
+// in-process: Go still speaks TLS 1.0 when asked.
 func TestE2ELegacyServer(t *testing.T) {
-	bin := anyOpenSSL(t)
 	cert, bundle := serverCert(t)
 	port := serve(t, tlsHandler(&tls.Config{
 		Certificates: []tls.Certificate{cert},
@@ -209,7 +198,7 @@ func TestE2ELegacyServer(t *testing.T) {
 		},
 	}))
 	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +244,6 @@ func rsaServerCert(t *testing.T) (tls.Certificate, string) {
 // A server that takes TLS_RSA_WITH_AES_128_GCM_SHA256 has no forward
 // secrecy. The cipher is AEAD, so only the RSA key exchange try sees it.
 func TestE2ERSAKeyExchange(t *testing.T) {
-	bin := anyOpenSSL(t)
 	cert, bundle := rsaServerCert(t)
 	port := serve(t, tlsHandler(&tls.Config{
 		Certificates: []tls.Certificate{cert},
@@ -267,7 +255,7 @@ func TestE2ERSAKeyExchange(t *testing.T) {
 		},
 	}))
 	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -286,14 +274,13 @@ func TestE2ERSAKeyExchange(t *testing.T) {
 
 // A TLS 1.3-only server refuses the TLS 1.2 try.
 func TestE2ETLS13Only(t *testing.T) {
-	bin := anyOpenSSL(t)
 	cert, bundle := serverCert(t)
 	port := serve(t, tlsHandler(&tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS13,
 	}))
 	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +293,7 @@ func TestE2ETLS13Only(t *testing.T) {
 	}
 }
 
-// fakeSMTPTLS speaks enough SMTP for the preflight and for s_client, then
+// fakeSMTPTLS speaks enough SMTP for the STARTTLS upgrade, then
 // upgrades to TLS. With upgrade false it refuses STARTTLS with a 454.
 func fakeSMTPTLS(cfg *tls.Config, upgrade bool) func(net.Conn) {
 	return func(c net.Conn) {
@@ -342,7 +329,6 @@ func fakeSMTPTLS(cfg *tls.Config, upgrade bool) func(net.Conn) {
 // The only offline check of the SMTP STARTTLS handshake path, which
 // mx:// uses for every MX host.
 func TestE2ESMTPStartTLS(t *testing.T) {
-	bin := pqOpenSSL(t)
 	cert, bundle := serverCert(t)
 	port := serve(t, fakeSMTPTLS(&tls.Config{
 		Certificates:     []tls.Certificate{cert},
@@ -350,7 +336,7 @@ func TestE2ESMTPStartTLS(t *testing.T) {
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 	}, true))
 	h, err := One(context.Background(), fmt.Sprintf("smtp://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: bundle, Legacy: true, Groups: true,
+		Timeout: 5 * time.Second, Bundle: bundle, Legacy: true, Groups: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -368,16 +354,113 @@ func TestE2ESMTPStartTLS(t *testing.T) {
 
 // STARTTLS advertised, then refused: an error, not a plaintext alarm.
 func TestE2ESMTPUpgradeRefused(t *testing.T) {
-	bin := anyOpenSSL(t)
 	cert, _ := serverCert(t)
 	port := serve(t, fakeSMTPTLS(&tls.Config{Certificates: []tls.Certificate{cert}}, false))
 	h, err := One(context.Background(), fmt.Sprintf("smtp://127.0.0.1:%d", port), Options{
-		Timeout: 5 * time.Second, OpenSSL: bin,
+		Timeout: 5 * time.Second,
 	})
 	if err == nil {
 		t.Fatalf("no error, protocol %q score %+v", h.Protocol, h.Score)
 	}
 	if h.Protocol == "plaintext" {
 		t.Fatalf("refused upgrade reported as plaintext: %v", err)
+	}
+}
+
+// freePort is a TCP port that was free a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// A server that offers only pure ML-KEM-768, which Go's TLS client lacks:
+// openssl takes over, and the group tries go to openssl too. The ML-DSA
+// certificate makes the whole session post-quantum.
+func TestE2EOpenSSLFallback(t *testing.T) {
+	bin := pqOpenSSL(t)
+	dir := t.TempDir()
+	key, crt := filepath.Join(dir, "key.pem"), filepath.Join(dir, "cert.pem")
+	out, err := exec.Command(bin, "req", "-x509", "-newkey", "mldsa65", "-nodes", "-days", "1",
+		"-subj", "/CN=pqcheck test", "-addext", "subjectAltName=IP:127.0.0.1",
+		"-keyout", key, "-out", crt).CombinedOutput()
+	if err != nil {
+		t.Fatalf("make ML-DSA cert: %v %s", err, out)
+	}
+	port := freePort(t)
+	srv := exec.Command(bin, "s_server", "-quiet", "-accept", fmt.Sprint(port), "-naccept", "20",
+		"-cert", crt, "-key", key, "-tls1_3", "-groups", "MLKEM768")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	for i := 0; i < 50; i++ {
+		if c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
+		Timeout: 5 * time.Second, OpenSSL: bin, Bundle: crt, Groups: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Engine != "openssl" || !strings.Contains(h.Protocol, "1.3") {
+		t.Fatalf("engine %s protocol %s", h.Engine, h.Protocol)
+	}
+	if !slices.Equal(h.PQGroups, []string{"MLKEM768"}) {
+		t.Fatalf("pq groups %v (tries %+v)", h.PQGroups, h.GroupTries)
+	}
+	if len(h.Certs) == 0 || !h.VerifyOK {
+		t.Fatalf("certs %d verify %v %s", len(h.Certs), h.VerifyOK, h.VerifyError)
+	}
+	t.Logf("group %s family %s leaf %s %s", h.Group, h.Score.Family, h.Certs[0].PublicKeyAlgorithm, h.Certs[0].Score.Family)
+}
+
+// Go's TLS client verifies ML-DSA certificates itself, so a fully
+// post-quantum server needs no openssl.
+func TestE2EMLDSACert(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "pqcheck mldsa test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.PublicKey(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := serve(t, tlsHandler(&tls.Config{
+		Certificates:     []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	}))
+	h, err := One(context.Background(), fmt.Sprintf("tls://127.0.0.1:%d", port), Options{
+		Timeout: 5 * time.Second, Bundle: bundle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Engine != "go" || !h.VerifyOK || len(h.Certs) == 0 || h.Certs[0].Score.Family != "pq-pure" {
+		t.Fatalf("engine %s verify %v %s certs %+v", h.Engine, h.VerifyOK, h.VerifyError, h.Certs)
 	}
 }

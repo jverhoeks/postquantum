@@ -10,7 +10,7 @@ Capability statements below were checked on 5 December 2026.
 
 ## Install
 
-Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
+Go 1.27 or later. The TLS, STARTTLS and SSH probes run in-process with Go's own TLS and a small SSH reader, so they need no `openssl` or `ssh` binary. OpenSSL 3.5 or later is used only as a fallback, for the one thing Go's TLS lacks: pure ML-KEM-768 (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The local `ssh -Q`, `ssh -G` and `sshd -T` checks and `gen` still use the installed OpenSSH and OpenSSL. `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
 
 ```
 go install github.com/jverhoeks/postquantum/cmd/pqcheck@latest
@@ -146,6 +146,8 @@ mx://domain
 
 `probe` negotiates the modern handshake, then asks whether the peer still accepts TLS 1.0, TLS 1.1, a TLS 1.2 SHA-1 cipher, or static RSA key exchange (`TLS_RSA_WITH_AES_*_GCM`, `AES256-SHA256`). Static RSA key exchange is an alarm even with an AEAD cipher: it has no forward secrecy, so anyone who records the traffic and later gets the server key can decrypt it all. After a TLS 1.3 handshake it also asks for TLS 1.2. That is not an alarm, but the score says so, because TLS 1.2 cannot carry ML-KEM.
 
+Every try runs in Go, including the old protocols and ciphers Go keeps off by default. Go has no DHE cipher suites, so when Go is refused TLS 1.0 or 1.1, pqcheck asks again with `openssl` if it is installed, and otherwise says in the try's error that DHE was not tried. Pure `MLKEM768` in the group list also goes to `openssl`. When Go cannot finish the main handshake at all, `openssl` takes over the whole probe. The JSON field `engine` says which one did the handshake (`go` or `openssl`).
+
 The score also notes two things that do not lower it. When the key exchange is post-quantum but the certificate key is classical (RSA or ECDSA), it says that authentication is still quantum-vulnerable. That is less urgent, since forging an identity needs a quantum computer during the connection. When a leaf covers more than 25 names, it says how many share the one key. SSH records the server's offered algorithms. An offered `ssh-rsa` host key is an alarm even when the negotiated key is Ed25519.
 
 On TLS 1.3 it also offers each post-quantum group on its own: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768` and `MLKEM1024`. A group counts only when the server picks it. The list appears as a reason line and as `pq_groups` in `--json`. It is information: the family and points still come from the session a normal client negotiates. A server that accepts a PQ group but negotiates a classical one by default gets an action to put the PQ group first.
@@ -169,9 +171,9 @@ pqcheck probe smtps://smtp.example.com         # implicit TLS on 465
 pqcheck probe mx.example.com:25                # a bare port 25 or 587 is also STARTTLS
 ```
 
-`smtp://` first reads the greeting and sends EHLO itself, then lets OpenSSL ask for STARTTLS, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that answers EHLO without STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. A server that refuses the session (a `554` greeting, or a rejected EHLO) is a warning, not a plaintext alarm, because OpenSSL prints the same "didn't find STARTTLS" for both. For the other STARTTLS protocols an unclear refusal is also a warning, with the `openssl s_client` command to check by hand. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
+`smtp://` reads the greeting, sends EHLO and asks for STARTTLS itself, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that answers EHLO without STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. A server that refuses the session (a `554` greeting, or a rejected EHLO) is a warning, not a plaintext alarm, because a refusal says nothing about TLS. The other STARTTLS protocols work the same way. An IMAP server that does not list STARTTLS, a PostgreSQL server that answers `N` to SSLRequest, and a MySQL server without the SSL capability are plaintext alarms. A refused command (`AUTH TLS`, `STLS`, LDAP StartTLS) is a warning. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
 
-The EHLO name is OpenSSL's default `mail.example.com`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that (this needs OpenSSL; LibreSSL's `s_client` has no `-name`). Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
+The EHLO name is `mail.example.com`, the same default as `openssl s_client`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that. Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
 
 ```
 pqcheck probe mx://example.com                 # every MX host of the domain, on port 25
@@ -181,7 +183,7 @@ pqcheck probe mx://example.com                 # every MX host of the domain, on
 
 `imap://`, `pop3://`, `ldap://`, `ftp://`, `postgres://` and `mysql://` use the same STARTTLS path. `imaps://`, `pop3s://` and `ldaps://` are implicit TLS.
 
-Example, 5 December 2026: `smtp://smtp.gmail.com` negotiates `X25519MLKEM768` on TLS 1.3 (`pq-hybrid`), and is an alarm because port 587 still accepts TLS 1.0 with `ECDHE-ECDSA-AES128-SHA`.
+Example, 5 December 2026: `smtp://smtp.gmail.com` negotiates `X25519MLKEM768` on TLS 1.3 (`pq-hybrid`), and is an alarm because port 587 still accepts TLS 1.0 with `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA`.
 
 ### SSH
 
@@ -193,7 +195,7 @@ pqcheck server                                 # includes sshd -T and /etc/ssh h
 pqcheck gen ssh                                # a new ssh-mldsa44-ed25519 key
 ```
 
-`ssh://host` runs the local `ssh -vv` far enough to read the server's key exchange offer and the negotiated algorithms, then stops before authentication. It passes `-F none`, so nothing from your `~/.ssh/config` is used: no `ProxyCommand`, no agent or X11 forwarding, no port forwards. It logs in as `pqcheck` with batch mode, so no password prompt appears. The host key is not compared with `known_hosts`. This is a scan, not a trust decision.
+`ssh://host` connects, sends its own version line, and reads the server's version and its key exchange offer (KEXINIT), which every SSH server sends before authentication. Then it closes the connection. Nothing from your `~/.ssh/config` or agent is used, and no key is sent. The negotiated key exchange, host key algorithm and cipher are what a current OpenSSH client would pick from that offer, whatever `ssh` is installed locally. The host key is not compared with `known_hosts`. This is a scan, not a trust decision.
 
 The score uses the negotiated key exchange. `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are `pq-hybrid`. `curve25519-sha256` is `elliptic`. `diffie-hellman-group1-sha1` and `group14-sha1` are `old`. The probe also lists every algorithm the server offers. If it still offers `ssh-rsa` (SHA-1 signatures), SHA-1 key exchange, or CBC ciphers, the result is an alarm, even when the session itself negotiated something modern. A client that can be downgraded is not protected.
 
@@ -381,9 +383,9 @@ make e2e            # TLS and SMTP probes against servers on 127.0.0.1
 make dist           # static binaries and SHA256SUMS in dist/
 ```
 
-`staticcheck` and `govulncheck` run through `go run` at pinned versions, so nothing needs installing. The end-to-end tests make a throwaway certificate and run Go TLS servers on 127.0.0.1, so they need no network. The ML-KEM ones need OpenSSL 3.5 or later: set `PQCHECK_OPENSSL=/opt/homebrew/bin/openssl` (or similar). They skip without it, unless `PQCHECK_REQUIRE_PQ=1`, which turns the skip into a failure. CI runs them on macOS with Homebrew OpenSSL. The legacy TLS 1.0, RSA key exchange, and TLS 1.3-only tests also run with LibreSSL.
+`staticcheck` and `govulncheck` run through `go run` at pinned versions, so nothing needs installing. The end-to-end tests make a throwaway certificate and run Go TLS, STARTTLS and SSH servers on 127.0.0.1, so they need no network and no `openssl`. Only the openssl fallback test needs OpenSSL 3.5 or later: set `PQCHECK_OPENSSL=/opt/homebrew/bin/openssl` (or similar). It skips without it, unless `PQCHECK_REQUIRE_PQ=1`, which turns the skip into a failure. CI runs it on macOS with Homebrew OpenSSL.
 
-Fuzz targets cover target parsing, `s_client` and `ssh -vv` output, SMTP and TDS replies, PEM and key files, ML-DSA seeds, and Terraform. A crash input found by the fuzzer is kept under `testdata/fuzz` as a regression test.
+Fuzz targets cover target parsing, `s_client` output, the SSH version line and KEXINIT, SMTP, IMAP, LDAP, MySQL and TDS replies, PEM and key files, ML-DSA seeds, and Terraform. A crash input found by the fuzzer is kept under `testdata/fuzz` as a regression test.
 
 Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs the checks, builds the four binaries with `make dist`, and attaches them with `SHA256SUMS`.
 
