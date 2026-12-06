@@ -101,7 +101,7 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 		if len(args) > 1 {
 			path = args[1]
 		}
-		return command.Finish(command.Deps(path), opt)
+		return command.Finish(command.Deps(ctx, path), opt)
 	case "cloud":
 		if len(args) < 2 {
 			return 2, fmt.Errorf("cloud needs status, aws, or azure")

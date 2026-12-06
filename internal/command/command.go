@@ -841,14 +841,14 @@ var depSection = map[string]string{
 }
 
 // Deps grades the crypto libraries and runtimes pinned in lockfiles.
-func Deps(path string) *model.Run {
+func Deps(ctx context.Context, path string) *model.Run {
 	if path == "" {
 		path = "."
 	}
 	run := NewRun("deps", []string{path})
 	note(run, "Dependencies", "Reads go.mod, package-lock.json, package.json engines, .nvmrc, Cargo.lock, poetry.lock, uv.lock, pdm.lock, Pipfile.lock and pinned requirements*.txt. Nothing is installed or fetched.")
 	note(run, "Dependencies", "A library in a lockfile is not proof the code uses it, and an unknown library is not graded. Support table checked "+deps.AsOf+".")
-	rep, err := deps.Scan(path)
+	rep, err := deps.Scan(ctx, path)
 	if err != nil {
 		add(run, "Dependencies", "warn", scan.DisplayPath(path), err.Error())
 		return run

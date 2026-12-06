@@ -5,6 +5,7 @@
 package deps
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -45,8 +46,9 @@ var skipDirs = map[string]bool{
 }
 
 // Scan walks root and grades every lockfile it finds.
-func Scan(root string) (Report, error) {
+func Scan(ctx context.Context, root string) (Report, error) {
 	var rep Report
+	home, _ := os.UserHomeDir()
 	st, err := os.Stat(root)
 	if err != nil {
 		return rep, err
@@ -57,6 +59,9 @@ func Scan(root string) (Report, error) {
 		root = filepath.Dir(root)
 	} else {
 		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			if err != nil {
 				if d != nil && d.IsDir() && p != root {
 					return fs.SkipDir
@@ -65,6 +70,11 @@ func Scan(root string) (Report, error) {
 			}
 			if d.IsDir() {
 				if p != root && skipDirs[d.Name()] {
+					return fs.SkipDir
+				}
+				// ~/Library holds other apps' containers; on macOS opening
+				// them raises a privacy prompt.
+				if home != "" && p == filepath.Join(home, "Library") {
 					return fs.SkipDir
 				}
 				return nil
@@ -89,6 +99,9 @@ func Scan(root string) (Report, error) {
 	byFile := map[string][]Dep{}
 	var runtimes []Runtime
 	for _, p := range files {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			rel = p
@@ -218,8 +231,11 @@ func grade(r *rule, d Dep, same []Dep) Result {
 	case r.Floor != "" && compareVersions(d.Version, r.Floor) < 0:
 		res.Level, res.Need, res.Detail = "warn", r.Floor, r.FloorWhy
 		return res
-	case r.NoPQ != "":
+	case r.NoPQ != "" && r.Replace:
 		res.Level, res.Need, res.Detail = "watch", "replace", "No PQ. "+r.NoPQ
+		return res
+	case r.NoPQ != "":
+		res.Level, res.Detail = "info", "No PQ. "+r.NoPQ+" It may be pulled in by another package."
 		return res
 	case r.Need == "":
 		res.Level, res.Detail = "info", "Depends on the backend. "+r.Backend

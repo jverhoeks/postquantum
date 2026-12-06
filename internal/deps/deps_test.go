@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,7 @@ func TestRangeFloor(t *testing.T) {
 		"~24.7.1":       "24.7.1",
 		"22 || 24.7":    "22",
 		">=24.7 <26":    "24.7",
+		">18":           "18",
 		"lts/*":         "",
 		"v24.8.0":       "24.8.0",
 		"^22.20 || ^24": "22.20",
@@ -145,7 +147,7 @@ version = "5.1.0"
 	// Skipped: a vendored lockfile must not be read.
 	write(t, dir, "web/node_modules/x/package-lock.json", `{"packages": {"node_modules/node-forge": {"version": "0.1.0"}}}`)
 
-	rep, err := Scan(dir)
+	rep, err := Scan(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,12 +165,12 @@ version = "5.1.0"
 		{"go", "github.com/cloudflare/circl", "ok", ""},
 		{"go", "github.com/open-quantum-safe/liboqs-go", "info", ""},
 		{"npm", "@noble/post-quantum", "ok", ""},
-		{"npm", "node-forge", "watch", "replace"},
+		{"npm", "node-forge", "info", ""},
 		{"npm", "mlkem", "watch", "2.3.0"},
 		{"npm", "jose", "ok", ""},
 		{"npm", "crystals-kyber", "watch", "replace"},
 		{"cargo", "rustls", "watch", "aws-lc-rs provider"},
-		{"cargo", "ring", "watch", "replace"},
+		{"cargo", "ring", "info", ""},
 		{"cargo", "pqcrypto-kyber", "watch", "replace"},
 		{"pypi", "cryptography", "watch", "48.0.0"},
 		{"pypi", "paramiko", "watch", "cryptography 48.0.0"},
@@ -201,6 +203,26 @@ version = "5.1.0"
 		if n.Version == "20" && (n.Level != "watch" || n.Need != "24.7.0") {
 			t.Errorf("engines >=20: %+v", n)
 		}
+	}
+}
+
+func TestGodebugDefault(t *testing.T) {
+	rt, _ := parseGoMod([]byte("go 1.25\ngodebug (\n\tdefault=go1.21\n\tpanicnil=1\n)\n"), "go.mod")
+	if rt == nil || len(rt.Off) != 1 || rt.Off[0] != "default=go1.21" {
+		t.Fatalf("%+v", rt)
+	}
+	if pqOff("default=go1.24") {
+		t.Fatal("default=go1.24 keeps ML-KEM on")
+	}
+}
+
+func TestCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+	write(t, dir, "a/go.mod", "go 1.24\n")
+	if _, err := Scan(ctx, dir); err == nil {
+		t.Fatal("cancelled scan returned no error")
 	}
 }
 

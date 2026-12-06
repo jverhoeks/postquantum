@@ -1,8 +1,8 @@
 package deps
 
-// The PQ support table. Every row was checked against a release note,
-// changelog or official doc on the AsOf date; the Source URL is the one to
-// re-read when updating it. A library missing here is not graded: absent
+// The PQ support table. Every row was checked on the AsOf date; Source is
+// the page to re-read when updating it (a changelog or release list where
+// one exists, otherwise the registry page). A library missing here is not graded: absent
 // means unknown, never "no PQ".
 
 // AsOf is when the table was last checked.
@@ -21,6 +21,10 @@ type rule struct {
 	Need string
 	// NoPQ says the library has no post-quantum support at all.
 	NoPQ string
+	// Replace marks a NoPQ library with a direct PQ successor (a pre-standard
+	// Kyber or Dilithium crate). Other NoPQ libraries are often transitive,
+	// so they are listed as info, not as something to replace.
+	Replace bool
 	// Backend explains what else must be true for the support to work.
 	Backend string
 	// Requires names another package in the same lockfile that must be at
@@ -105,7 +109,7 @@ var rules = []rule{
 	{Eco: "npm", Name: "mlkem", Need: "2.3.0",
 		Steps:  []step{{"2.3.0", "ML-KEM matching final FIPS 203"}},
 		Source: "https://github.com/dajiaji/webpqc/blob/main/packages/mlkem/CHANGES.md"},
-	{Eco: "npm", Name: "crystals-kyber",
+	{Eco: "npm", Name: "crystals-kyber", Replace: true,
 		NoPQ:   "Kyber round 3 only, not ML-KEM, last released in 2022. Use mlkem or @noble/post-quantum.",
 		Source: "https://www.npmjs.com/package/crystals-kyber"},
 	{Eco: "npm", Name: "node-forge",
@@ -155,10 +159,10 @@ var rules = []rule{
 	{Eco: "cargo", Name: "pqcrypto-mldsa", Need: "0.1.0",
 		Steps:  []step{{"0.1.0", "ML-DSA"}},
 		Source: "https://crates.io/crates/pqcrypto"},
-	{Eco: "cargo", Name: "pqcrypto-kyber",
+	{Eco: "cargo", Name: "pqcrypto-kyber", Replace: true,
 		NoPQ:   "Pre-standard Kyber, replaced by pqcrypto-mlkem.",
 		Source: "https://crates.io/crates/pqcrypto"},
-	{Eco: "cargo", Name: "pqcrypto-dilithium",
+	{Eco: "cargo", Name: "pqcrypto-dilithium", Replace: true,
 		NoPQ:   "Pre-standard Dilithium, replaced by pqcrypto-mldsa.",
 		Source: "https://crates.io/crates/pqcrypto"},
 	{Eco: "cargo", Name: "oqs", Need: "0.10.0",

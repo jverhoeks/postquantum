@@ -87,11 +87,17 @@ func parseGoMod(b []byte, file string) (*Runtime, []Dep) {
 	return rt, deps
 }
 
-// pqOff reports a godebug setting that disables post-quantum TLS groups.
+// pqOff reports a godebug setting that disables post-quantum TLS groups:
+// tlsmlkem=0 and friends, or default=go1.23 and older, which restores the
+// pre-1.24 defaults.
 func pqOff(kv string) bool {
-	switch strings.TrimSpace(kv) {
+	kv = strings.TrimSpace(kv)
+	switch kv {
 	case "tlsmlkem=0", "tlssecpmlkem=0", "tlskyber=0":
 		return true
+	}
+	if v, ok := strings.CutPrefix(kv, "default=go"); ok {
+		return compareVersions(v, "1.24") < 0
 	}
 	return false
 }
@@ -167,7 +173,7 @@ func parsePackageJSON(b []byte, file string) *Runtime {
 	return &Runtime{Eco: "node", Version: v, File: file, From: "engines.node " + clip(r, 40)}
 }
 
-var floorRe = regexp.MustCompile(`(?:^|[\s|])(?:>=|\^|~|=)?\s*v?(\d+(?:\.\d+){0,2})`)
+var floorRe = regexp.MustCompile(`(?:^|[\s|])(?:>=|>|\^|~|=)?\s*v?(\d+(?:\.\d+){0,2})`)
 
 // rangeFloor is the lowest version a semver range allows: ">=18.0.0" and
 // "^20 || >=22" give 18.0.0 and 20. An upper bound alone gives "".
