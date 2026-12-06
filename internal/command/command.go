@@ -47,6 +47,11 @@ type Options struct {
 	// HideOK leaves ok findings out of the terminal output. The saved
 	// record and --json keep them.
 	HideOK bool
+	// Region, Profile and Services scope cloud aws. Empty Region falls
+	// back to AWS_REGION, AWS_DEFAULT_REGION, then the CLI config.
+	Region   string
+	Profile  string
+	Services []string
 }
 
 // NewRun starts a document. Passphrase arguments are redacted.
@@ -722,13 +727,13 @@ func CloudStatus() *model.Run {
 	return run
 }
 
-// CloudAWS prints the capability list, then a capped read of the default region.
-func CloudAWS(ctx context.Context) *model.Run {
+// CloudAWS prints the capability list, then grades the live resources in one region.
+func CloudAWS(ctx context.Context, opt Options) *model.Run {
 	run := NewRun("cloud-aws", nil)
 	addItems(run, "AWS certificates you can create", ready.AWSCertDone())
 	addItems(run, "AWS certificates and services that cannot do this yet", ready.AWSCertUnavailable())
 	addItems(run, "AWS key exchange", ready.AWSKex())
-	res, notes := cloud.AWS(ctx)
+	res, notes := cloud.AWS(ctx, cloud.AWSOptions{Region: opt.Region, Profile: opt.Profile, Services: opt.Services})
 	for _, n := range notes {
 		add(run, "AWS inventory", "info", "aws", n)
 	}
