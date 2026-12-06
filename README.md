@@ -274,7 +274,18 @@ Each service with a certificate or an encrypted session gets one family:
 | rsa | RSA signatures or key exchange |
 | old | SSL, TLS before 1.2, SHA-1, DSA, CBC, 3DES, RC4, SSH `ssh-rsa`, DH group1 |
 
-Points run from 0 to 100. 80 and above is good. 36 to 79 is mixed. An alarm is capped at 35. The family stays the family of the negotiated session, so a hybrid handshake that still accepts TLS 1.0 is `pq-hybrid` and an alarm.
+Points run from 0 to 100. 80 and above is good. 36 to 79 is mixed. An alarm is capped at 35, with one exception: a live service whose only alarm is that it still accepts old protocols or ciphers loses 25 points, to at most 60. It is still an alarm and still fails, but a post-quantum server that can be downgraded scores above a classical one. The family stays the family of the negotiated session, so a hybrid handshake that still accepts TLS 1.0 is `pq-hybrid`, an alarm, and 60 points.
+
+Each live TLS or SSH service also shows three parts, so you can see what is already done and what is left:
+
+```
+  ✗ FAIL  www.example.com                       pq-hybrid ██████░░░░  60
+          key exchange ✓ X25519MLKEM768, TLS 1.3
+          certificate  ! ECDSA P-256
+          old crypto   ✗ accepts TLSv1.0, AES128-SHA (RSA key exchange)
+```
+
+`key exchange` is ✓ when it is post-quantum. `certificate` (or `host key` for SSH) is ✓ for an ML-DSA or SLH-DSA key, ! for a classical one that still works, and ✗ when it is broken. `old crypto` is ✓ when no old protocol or cipher was accepted, ! when only TLS 1.2 is left, and ✗ when the server can be downgraded. The JSON has the same in `parts`, each with `name`, `state` (`pq`, `ok`, `classical`, `broken`) and `detail`.
 
 Hybrid key exchange scores 85 and pure ML-KEM key exchange scores 75. A hybrid stays safe if either half holds, which is why it is the default for TLS and SSH. Pure post-quantum is what CNSA 2.0 asks for, and it is the normal shape for signatures: an ML-DSA certificate or KMS key scores 90. The summary line counts the two families separately, for example `pq-hybrid 3  pq-pure 1`.
 

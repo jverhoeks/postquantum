@@ -8,6 +8,10 @@
 // curves are scored on their own and are not alarms by themselves.
 //
 // Points: 80 and above is good, 36 to 79 is mixed, 35 and below is the alarm cap.
+// A live service whose only alarm is that it still accepts old protocols or
+// ciphers is not capped at 35: it loses 25 points, to at most 60, so a
+// post-quantum server that can be downgraded still scores above a classical
+// one. It is an alarm all the same.
 package score
 
 import (
@@ -35,7 +39,10 @@ type Session struct {
 	AcceptsTLS12 bool
 	PQGroups     []string // post-quantum groups accepted when offered alone
 	HostKey      string
-	Now          time.Time
+	// LegacyChecked is set when the old protocols and ciphers were tried,
+	// so an empty AcceptsOld means none was accepted. SSH always checks.
+	LegacyChecked bool
+	Now           time.Time
 }
 
 // Finish clamps an alarm into the bottom band and fills the band name.
@@ -78,10 +85,16 @@ func SessionScore(s Session) model.Score {
 	}
 	points, family, alarm, labels, reasons, actions := kexBase(s.Kex)
 	labels = append(labels, family)
+	// hard is an alarm about the live session itself. An alarm that comes
+	// only from what the server still accepts is a downgrade risk.
+	hard := alarm
+	kexAlarm := alarm
+	kexFamily := family
+	leafBroken, caBroken := false, false
 
 	switch protoFamily(s.Protocol) {
 	case "old":
-		alarm = true
+		alarm, hard = true, true
 		points = 10
 		family = "old"
 		labels = append(labels, "old")
@@ -93,7 +106,7 @@ func SessionScore(s Session) model.Score {
 	}
 
 	if s.Cipher != "" && cipherOld(s.Cipher) {
-		alarm = true
+		alarm, hard = true, true
 		labels = append(labels, "old")
 		reasons = append(reasons, "Negotiated cipher "+s.Cipher+" is an old construction (CBC, 3DES, RC4, or export).")
 		actions = append(actions, "Leave only AEAD ciphers: AES-GCM and ChaCha20-Poly1305.")
@@ -104,7 +117,7 @@ func SessionScore(s Session) model.Score {
 		labels = append(labels, lf)
 		reasons = append(reasons, "Leaf "+s.Leaf.CommonName+" "+lr)
 		if la {
-			alarm = true
+			alarm, hard, leafBroken = true, true, true
 			actions = append(actions, lac...)
 		}
 		_ = lp
@@ -124,7 +137,7 @@ func SessionScore(s Session) model.Score {
 		reasons = append(reasons, detail)
 		labels = append(labels, "elliptic")
 		if alarmCA {
-			alarm = true
+			alarm, hard, caBroken = true, true, true
 			actions = append(actions, action)
 		}
 	}
@@ -170,7 +183,81 @@ func SessionScore(s Session) model.Score {
 	if family == "" {
 		family = "old"
 	}
-	return Finish(s.Name, s.Kind, s.Where, family, points, alarm, labels, reasons, actions)
+	parts := sessionParts(s, kexFamily, kexAlarm, leafBroken || caBroken)
+	if alarm && !hard {
+		points -= 25
+		if points > 60 {
+			points = 60
+		}
+		sc := Finish(s.Name, s.Kind, s.Where, family, points, false, labels, reasons, actions)
+		sc.Alarm, sc.Band, sc.Parts = true, "alarm", parts
+		return sc
+	}
+	sc := Finish(s.Name, s.Kind, s.Where, family, points, alarm, labels, reasons, actions)
+	sc.Parts = parts
+	return sc
+}
+
+// sessionParts splits a session into key exchange, certificate or host key,
+// and old cryptography still accepted. kexAlarm marks an old key exchange
+// such as DH group1; authBroken is an alarm on the certificate chain.
+func sessionParts(s Session, kexFamily string, kexAlarm, authBroken bool) []model.Part {
+	var parts []model.Part
+
+	kex := model.Part{Name: "key exchange", State: "classical", Detail: first(s.Kex, "not reported")}
+	if s.Protocol != "" && !strings.HasPrefix(strings.ToUpper(s.Protocol), "SSH") {
+		kex.Detail += ", " + s.Protocol
+	}
+	switch {
+	case protoFamily(s.Protocol) == "old" || kexAlarm:
+		kex.State = "broken"
+	case IsPQ(kexFamily):
+		kex.State = "pq"
+	}
+	parts = append(parts, kex)
+
+	switch {
+	case s.Leaf != nil:
+		detail := keyLabel(*s.Leaf)
+		if s.Leaf.Curve != "" && s.Leaf.PublicKeyAlgorithm != "" && !strings.Contains(detail, s.Leaf.PublicKeyAlgorithm) {
+			detail = s.Leaf.PublicKeyAlgorithm + " " + detail
+		}
+		auth := model.Part{Name: "certificate", State: "classical", Detail: detail}
+		_, lf, _, _, _ := certPoints(*s.Leaf, false, time.Time{})
+		switch {
+		case authBroken:
+			auth.State = "broken"
+		case IsPQ(lf):
+			auth.State = "pq"
+		}
+		parts = append(parts, auth)
+	case s.HostKey != "":
+		auth := model.Part{Name: "host key", State: "classical", Detail: s.HostKey}
+		h := strings.ToLower(s.HostKey)
+		switch {
+		case strings.Contains(h, "mldsa") || strings.Contains(h, "slhdsa") || strings.Contains(h, "sphincs"):
+			auth.State = "pq"
+		case strings.Contains(h, "dss"):
+			auth.State = "broken"
+		}
+		parts = append(parts, auth)
+	}
+
+	old := model.Part{Name: "old crypto"}
+	switch {
+	case len(s.AcceptsOld) > 0:
+		old.State, old.Detail = "broken", "accepts "+strings.Join(s.AcceptsOld, ", ")
+	case s.Cipher != "" && cipherOld(s.Cipher):
+		old.State, old.Detail = "broken", "negotiated "+s.Cipher
+	case s.AcceptsTLS12:
+		old.State, old.Detail = "classical", "accepts TLS 1.2, which cannot carry ML-KEM"
+	case s.LegacyChecked || s.Kind == "ssh":
+		old.State, old.Detail = "ok", "none accepted"
+	}
+	if old.State != "" {
+		parts = append(parts, old)
+	}
+	return parts
 }
 
 // keyLabel names a certificate key for a sentence, such as "RSA 2048".

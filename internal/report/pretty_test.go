@@ -202,3 +202,26 @@ func TestHideOK(t *testing.T) {
 		t.Fatal("HideOK changed the saved run")
 	}
 }
+
+func TestScorePartsShown(t *testing.T) {
+	sc := model.Score{Name: "www.example.com", Family: "pq-hybrid", Points: 60, Band: "alarm", Alarm: true,
+		Reasons: []string{"Hybrid post-quantum key exchange X25519MLKEM768."},
+		Parts: []model.Part{
+			{Name: "key exchange", State: "pq", Detail: "X25519MLKEM768, TLSv1.3"},
+			{Name: "certificate", State: "classical", Detail: "P-256"},
+			{Name: "old crypto", State: "broken", Detail: "accepts TLSv1.0"},
+		}}
+	run := &model.Run{Version: "1.0.0", Command: "probe", Sections: []model.Section{{Title: "Probes", Findings: []model.Finding{Finding(sc)}}}}
+	var pretty strings.Builder
+	WritePretty(&pretty, run, Style{Width: 80})
+	for _, want := range []string{"key exchange ✓ X25519MLKEM768, TLSv1.3", "certificate  ! P-256", "old crypto   ✗ accepts TLSv1.0"} {
+		if !strings.Contains(pretty.String(), want) {
+			t.Fatalf("pretty output lacks %q:\n%s", want, pretty.String())
+		}
+	}
+	var plain strings.Builder
+	Write(&plain, run)
+	if want := "key exchange pq (X25519MLKEM768, TLSv1.3) · certificate classical (P-256) · old crypto broken (accepts TLSv1.0)"; !strings.Contains(plain.String(), want) {
+		t.Fatalf("plain output lacks %q:\n%s", want, plain.String())
+	}
+}

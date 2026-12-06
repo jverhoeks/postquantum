@@ -74,19 +74,20 @@ func finishScore(h *model.Handshake, private bool) {
 	}
 	pub := h.PublicWeb && !private
 	h.Score = score.SessionScore(score.Session{
-		Name:         h.Target,
-		Kind:         h.Mode,
-		Where:        fmt.Sprintf("%s:%d", h.Host, h.Port),
-		Protocol:     h.Protocol,
-		Kex:          h.Group,
-		Cipher:       h.Cipher,
-		Leaf:         leaf,
-		Chain:        h.Certs,
-		PublicWeb:    pub,
-		AcceptsOld:   h.AcceptsOld,
-		AcceptsTLS12: h.AcceptsTLS12,
-		PQGroups:     h.PQGroups,
-		HostKey:      h.HostKey,
+		Name:          h.Target,
+		Kind:          h.Mode,
+		Where:         fmt.Sprintf("%s:%d", h.Host, h.Port),
+		Protocol:      h.Protocol,
+		Kex:           h.Group,
+		Cipher:        h.Cipher,
+		Leaf:          leaf,
+		Chain:         h.Certs,
+		PublicWeb:     pub,
+		AcceptsOld:    h.AcceptsOld,
+		AcceptsTLS12:  h.AcceptsTLS12,
+		PQGroups:      h.PQGroups,
+		HostKey:       h.HostKey,
+		LegacyChecked: len(h.Legacy) > 0,
 	})
 	for i := range h.Certs {
 		covered := time.Time{}
