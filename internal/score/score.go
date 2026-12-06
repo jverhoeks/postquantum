@@ -30,6 +30,7 @@ type Session struct {
 	Chain      []model.CertRecord
 	PublicWeb  bool
 	AcceptsOld []string
+	PQGroups   []string // post-quantum groups accepted when offered alone
 	HostKey    string
 	Now        time.Time
 }
@@ -121,6 +122,21 @@ func SessionScore(s Session) model.Score {
 
 	if s.HostKey != "" {
 		reasons = append(reasons, "Host key "+s.HostKey+".")
+	}
+
+	if len(s.PQGroups) > 0 {
+		var named []string
+		for _, g := range s.PQGroups {
+			kind := "hybrid"
+			if !hasClassicalHalf(norm(g)) {
+				kind = "pure"
+			}
+			named = append(named, g+" ("+kind+")")
+		}
+		reasons = append(reasons, "Accepts these post-quantum groups when a client offers only that group: "+strings.Join(named, ", ")+".")
+		if !IsPQ(family) && family != "old" {
+			actions = append(actions, "The server supports "+s.PQGroups[0]+" but did not pick a post-quantum group for a client that offered X25519MLKEM768 alongside X25519. Put the post-quantum groups first in the server's group preference.")
+		}
 	}
 
 	if len(s.AcceptsOld) > 0 {

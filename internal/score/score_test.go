@@ -1,6 +1,8 @@
 package score
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,5 +172,18 @@ func TestPQSplit(t *testing.T) {
 	}
 	if !IsPQ("pq-hybrid") || !IsPQ("pq-pure") || IsPQ("pq") || IsPQ("elliptic") {
 		t.Error("IsPQ")
+	}
+}
+
+func TestPQGroupsAreInformational(t *testing.T) {
+	s := SessionScore(Session{Name: "x", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", PQGroups: []string{"SecP384r1MLKEM1024", "MLKEM1024"}})
+	if s.Family != "elliptic" {
+		t.Fatalf("family changed by group list: %+v", s)
+	}
+	joined := fmt.Sprint(s.Reasons, s.Actions)
+	for _, want := range []string{"SecP384r1MLKEM1024 (hybrid)", "MLKEM1024 (pure)", "preference"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
 	}
 }

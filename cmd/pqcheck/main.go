@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -65,10 +67,14 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 		}
 		return command.Finish(command.Scan(ctx, dir, opt), opt)
 	case "probe":
-		if len(args) < 2 {
-			return 2, fmt.Errorf("probe needs at least one target")
+		targets, err := probeTargets(args[1:], os.Stdin)
+		if err != nil {
+			return 2, err
 		}
-		return command.Finish(command.Probe(ctx, args[1:], opt), opt)
+		if len(targets) == 0 {
+			return 2, fmt.Errorf("probe needs at least one target, or -f FILE")
+		}
+		return command.Finish(command.Probe(ctx, targets, opt), opt)
 	case "ssh":
 		dir := ""
 		if len(args) > 1 {
@@ -344,6 +350,20 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 			}
 			i = ni
 			opt.Bundle = v
+		case a == "--jobs" || strings.HasPrefix(a, "--jobs="):
+			v := strings.TrimPrefix(a, "--jobs=")
+			if a == "--jobs" {
+				nv, ni, err := take(i)
+				if err != nil {
+					return opt, nil, err
+				}
+				v, i = nv, ni
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 64 {
+				return opt, nil, fmt.Errorf("--jobs must be 1 to 64, got %q", v)
+			}
+			opt.Jobs = n
 		case a == "--sni":
 			v, ni, err := take(i)
 			if err != nil {
@@ -356,6 +376,62 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 		}
 	}
 	return opt, rest, nil
+}
+
+// maxTargets caps a targets file so a wrong file does not start a scan of
+// thousands of hosts.
+const maxTargets = 1000
+
+// probeTargets reads the probe arguments. -f FILE (or -f - or a bare - for stdin) adds
+// one target per line. Blank lines and text after # are ignored.
+func probeTargets(args []string, stdin io.Reader) ([]string, error) {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var path string
+		switch {
+		case a == "-f" || a == "--file":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("%s needs a file, or - for stdin", a)
+			}
+			i++
+			path = args[i]
+		case strings.HasPrefix(a, "--file="):
+			path = strings.TrimPrefix(a, "--file=")
+		case a == "-":
+			path = "-"
+		default:
+			out = append(out, a)
+			continue
+		}
+		var r io.Reader
+		if path == "-" {
+			r = stdin
+		} else {
+			f, err := os.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			r = f
+		}
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			line, _, _ := strings.Cut(sc.Text(), "#")
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			out = append(out, line)
+			if len(out) > maxTargets {
+				return nil, fmt.Errorf("more than %d targets", maxTargets)
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	return out, nil
 }
 
 func parseTimeout(v string) (time.Duration, error) {
@@ -381,7 +457,7 @@ Usage:
   pqcheck workstation [ssh-dir]
   pqcheck server
   pqcheck scan
-  pqcheck probe TARGET...
+  pqcheck probe TARGET... [-f FILE|-]
   pqcheck ssh [DIR]
   pqcheck certs [PATH...]
   pqcheck roots [TARGET|FILE...]
@@ -393,11 +469,13 @@ Usage:
 Global flags:
   --json --strict --no-save --save-dir DIR --timeout 10s
   --openssl PATH --bundle FILE --sni NAME --public --private
+  --jobs 8 (probes at once)
 
 Targets:
   https://host  ssh://host  tls://host:port  smtp://host  smtps://host
   postgres://host  mysql://host  redis://host  rediss://host
   mongodb://host  mssql://host  mqtts://host  host  host:443
+  mx://domain (each MX on port 25, STARTTLS)
   host:22 is rejected. Use ssh://host.
 
 Scores are pq-hybrid, pq-pure, elliptic, rsa, or old. Old protocols, and a service that still

@@ -109,12 +109,22 @@ type Handshake struct {
 	Certs          []CertRecord `json:"certs,omitempty"`
 	Legacy         []LegacyTry  `json:"legacy,omitempty"`
 	AcceptsOld     []string     `json:"accepts_old,omitempty"`
+	GroupTries     []GroupTry   `json:"group_tries,omitempty"`
+	PQGroups       []string     `json:"pq_groups,omitempty"`
 	Fetched        []string     `json:"fetched,omitempty"`
 	ServerAlgos    []string     `json:"server_algos,omitempty"`
 	ClientAlgos    []string     `json:"client_algos,omitempty"`
 	RemoteSoftware string       `json:"remote_software,omitempty"`
 	HostKey        string       `json:"host_key,omitempty"`
 	Score          Score        `json:"score"`
+}
+
+// GroupTry is one TLS 1.3 handshake that offered a single post-quantum group.
+type GroupTry struct {
+	Name     string `json:"name"`
+	Family   string `json:"family"`
+	Accepted bool   `json:"accepted"`
+	Error    string `json:"error,omitempty"`
 }
 
 // SSHKey is a local public key. Private key bytes are never stored.

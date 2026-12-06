@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jverhoeks/postquantum/internal/cloud"
@@ -34,6 +35,7 @@ type Options struct {
 	SNI     string
 	Private bool
 	Public  bool
+	Jobs    int // probes run at once; 0 means 8
 }
 
 // NewRun starts a document. Passphrase arguments are redacted.
@@ -405,13 +407,59 @@ func Probe(ctx context.Context, targets []string, opt Options) *model.Run {
 		add(run, "Probes", "warn", "probe", "Give at least one target.")
 		return run
 	}
+	var list []string
 	for _, raw := range targets {
-		h, err := probe.One(ctx, raw, probeOpt(opt, true))
-		if err != nil {
-			if h.Target == "" {
-				h.Target = raw
+		mx, n, ok, err := probe.ExpandMX(ctx, raw)
+		switch {
+		case !ok:
+			list = append(list, raw)
+		case err != nil:
+			add(run, "Probes", "warn", raw, err.Error())
+		default:
+			if n != "" {
+				add(run, "Probes", "info", raw, n)
 			}
-			add(run, "Probes", "warn", h.Target, err.Error())
+			list = append(list, mx...)
+		}
+	}
+
+	type result struct {
+		h   model.Handshake
+		err error
+	}
+	results := make([]result, len(list))
+	jobs := opt.Jobs
+	if jobs <= 0 {
+		jobs = 8
+	}
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	for i, raw := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[i] = result{model.Handshake{Target: raw}, ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			h, err := probe.One(ctx, raw, probeOpt(opt, true))
+			results[i] = result{h, err}
+		}()
+	}
+	wg.Wait()
+
+	// run is not safe for concurrent use, so results are absorbed here in
+	// the order the targets were given.
+	for i, r := range results {
+		h := r.h
+		if r.err != nil {
+			if h.Target == "" {
+				h.Target = list[i]
+			}
+			add(run, "Probes", "warn", h.Target, r.err.Error())
 			if h.Score.Name != "" {
 				absorb(run, h)
 			}
@@ -448,6 +496,7 @@ func probeOpt(opt Options, legacy bool) probe.Options {
 		SNI:     opt.SNI,
 		Private: opt.Private,
 		Legacy:  legacy,
+		Groups:  legacy,
 	}
 }
 

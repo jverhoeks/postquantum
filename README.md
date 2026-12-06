@@ -29,7 +29,7 @@ pqcheck doctor
 pqcheck workstation [ssh-dir]
 pqcheck server
 pqcheck scan [ssh-dir]
-pqcheck probe TARGET...
+pqcheck probe TARGET... [-f FILE|-]
 pqcheck ssh [DIR]
 pqcheck certs [PATH...]
 pqcheck roots [TARGET|FILE...]
@@ -41,7 +41,7 @@ pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-409
 
 `doctor` prints the provider list and the local SSH client. `workstation` adds user keys and local database clients. `server` looks at `sshd`, listeners, certificate directories, and database server settings. `scan` runs both. `cloud status` prints the capability list and does not call a cloud API.
 
-Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`.
+Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`.
 
 ### Probe targets
 
@@ -51,11 +51,24 @@ smtp://host           smtps://host         imap://host
 postgres://host       mysql://host         redis://host
 rediss://host         mongodb://host       mssql://host
 mqtts://host          host                 host:443
+mx://domain
 ```
 
 `host:22` is rejected. Use `ssh://host`. An IP address is probed without SNI unless you pass `--sni`.
 
 `probe` negotiates the modern handshake, then asks whether the peer still accepts TLS 1.0, TLS 1.1, or a TLS 1.2 SHA-1 cipher. SSH records the server's offered algorithms. An offered `ssh-rsa` host key is an alarm even when the negotiated key is Ed25519.
+
+On TLS 1.3 it also offers each post-quantum group on its own: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768` and `MLKEM1024`. A group counts only when the server picks it. The list appears as a reason line and as `pq_groups` in `--json`. It is information: the family and points still come from the session a normal client negotiates. A server that accepts a PQ group but negotiates a classical one by default gets an action to put the PQ group first.
+
+```
+pqcheck probe -f targets.txt                   # one target per line, # comments
+cat targets.txt | pqcheck probe -              # the same list from stdin
+pqcheck probe --jobs 16 -f targets.txt         # 16 targets at a time
+```
+
+Targets run 8 at a time by default (`--jobs 1` to `64`). Output keeps the input order. A list holds at most 1000 targets.
+
+Example, 6 December 2026: `google.com` and `smtp.gmail.com` accept `X25519MLKEM768` and `MLKEM1024`. `cloudflare.com` accepts `X25519MLKEM768` only. `github.com` accepts none and negotiates `X25519`.
 
 ### SMTP
 
@@ -66,9 +79,15 @@ pqcheck probe smtps://smtp.example.com         # implicit TLS on 465
 pqcheck probe mx.example.com:25                # a bare port 25 or 587 is also STARTTLS
 ```
 
-`smtp://` sends EHLO, asks for STARTTLS, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that does not offer STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
+`smtp://` first reads the greeting and sends EHLO itself, then lets OpenSSL ask for STARTTLS, and then scores the TLS session like any other: group, protocol, cipher, certificate chain, and whether the server still accepts TLS 1.0, TLS 1.1, or a SHA-1 cipher after STARTTLS. A server that answers EHLO without STARTTLS is an alarm with the family `old`, because mail on that port stays plaintext. A server that refuses the session (a `554` greeting, or a rejected EHLO) is a warning, not a plaintext alarm, because OpenSSL prints the same "didn't find STARTTLS" for both. For the other STARTTLS protocols an unclear refusal is also a warning, with the `openssl s_client` command to check by hand. `smtp://` defaults to 587. Mail exchangers listen on 25, so name the port for an MX host.
 
 The EHLO name is OpenSSL's default `mail.example.com`, so the machine's own hostname is not sent. Set `PQCHECK_EHLO=name` if a server rejects that. Many home and cloud networks block outbound port 25. A timeout on `:25` usually means the network, not the server. Try 587 or run from a host that is allowed to send mail.
+
+```
+pqcheck probe mx://example.com                 # every MX host of the domain, on port 25
+```
+
+`mx://domain` looks up the MX records and probes each host as `smtp://host:25`, in preference order, at most 10. A domain with no MX record falls back to the domain itself (the implicit MX of RFC 5321). A null MX (`.`) means the domain takes no mail, and is reported as a note with nothing to probe. The port-25 warning above applies.
 
 `imap://`, `pop3://`, `ldap://`, `ftp://`, `postgres://` and `mysql://` use the same STARTTLS path. `imaps://`, `pop3s://` and `ldaps://` are implicit TLS.
 
@@ -98,8 +117,8 @@ Each service with a certificate or an encrypted session gets one family:
 
 | Family | Meaning |
 | --- | --- |
-| pq-hybrid | A post-quantum algorithm paired with a classical one: `X25519MLKEM768`, `SecP256r1MLKEM768`, `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, an `ssh-mldsa44-ed25519` key, a composite ML-DSA certificate, or a PQ load balancer policy |
-| pq-pure | Post-quantum with no classical half: ML-KEM-1024 on its own (CNSA 2.0 policies), an ML-DSA or SLH-DSA certificate, or an ML-DSA or ML-KEM KMS key |
+| pq-hybrid | A post-quantum algorithm paired with a classical one: `X25519MLKEM768`, `SecP256r1MLKEM768`, `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, an `ssh-mldsa44-ed25519` key, a certificate with a composite ML-DSA signature, or a PQ load balancer policy |
+| pq-pure | Post-quantum with no classical half: ML-KEM-1024 on its own (CNSA 2.0 policies), a certificate with an ML-DSA or SLH-DSA key, or an ML-DSA or ML-KEM KMS key |
 | elliptic | X25519, P-256, P-384, P-521, Ed25519 |
 | rsa | RSA signatures or key exchange |
 | old | SSL, TLS before 1.2, SHA-1, DSA, CBC, 3DES, RC4, SSH `ssh-rsa`, DH group1 |
@@ -107,6 +126,8 @@ Each service with a certificate or an encrypted session gets one family:
 Points run from 0 to 100. 80 and above is good. 36 to 79 is mixed. An alarm is capped at 35. The family stays the family of the negotiated session, so a hybrid handshake that still accepts TLS 1.0 is `pq-hybrid` and an alarm.
 
 Hybrid key exchange scores 85 and pure ML-KEM key exchange scores 75. A hybrid stays safe if either half holds, which is why it is the default for TLS and SSH. Pure post-quantum is what CNSA 2.0 asks for, and it is the normal shape for signatures: an ML-DSA certificate or KMS key scores 90. The summary line counts the two families separately, for example `pq-hybrid 3  pq-pure 1`.
+
+A certificate's family follows its own key. An EC leaf signed by an ML-DSA CA is `elliptic`: the issuer's signature is post-quantum, but the leaf key is still quantum-vulnerable, and the reason line says so. An ML-DSA leaf under an EC CA is `pq-pure`, with a note about the classical issuer. `pq-hybrid` is kept for composite signature names that carry both halves.
 
 Plain RSA and a modern elliptic curve are not alarms by themselves. A public CA key that is ECDSA P-256 and still valid on 15 March 2027 is an alarm. A leaf that expires before that date is a renewal warning. A private P-256 CA is a warning, not the Chrome interstitial. The tool refuses to create a new P-256 CA or key.
 
@@ -159,7 +180,7 @@ The default SSH type is `mldsa44-ed25519` (OpenSSH 10.6, file `id_mldsa44_ed2551
 
 The default certificate algorithm is ML-DSA-65. CNSA 2.0 names ML-DSA-87. A leaf lasts 397 days and a CA lasts 3650 unless `--days` is set. Pass `--no-passphrase`, `--passphrase`, or set `PQCHECK_PASSPHRASE`. The private key is mode `0600`. `options.json` does not contain the passphrase.
 
-An encrypted key is encrypted in memory by `openssl pkey` before it reaches the disk. The passphrase goes to OpenSSL through an environment variable, never the command line. `--force` deletes the old key file and creates a new one, so an old file mode is not kept. `--name` is reduced to letters, digits, `.`, `_` and `-`, so it cannot leave `--out`. Signing with `--ca-cert` and `--ca-key` works with an encrypted CA key. OpenSSL 3.5 or later is needed for ML-DSA.
+An encrypted key is encrypted in memory by `openssl pkey` before it reaches the disk. The passphrase goes to OpenSSL through an environment variable, never the command line. `--force` deletes the old key file and creates a new one, so an old file mode is not kept. `--name` is reduced to letters, digits, `.`, `_` and `-`, so it cannot leave `--out`. Signing with `--ca-cert` and `--ca-key` works with an encrypted CA key, also with LibreSSL for an EC or RSA CA. A CA key made by `openssl genpkey -algorithm ML-DSA-65` loads too: OpenSSL writes the seed and the expanded key, and pqcheck keeps the seed. OpenSSL 3.5 or later is needed for ML-DSA.
 
 Private PKI can use these certificates now. Do not install the CA into a public trust store. Public web servers still need a certificate a browser already trusts.
 

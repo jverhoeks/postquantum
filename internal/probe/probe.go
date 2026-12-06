@@ -23,6 +23,7 @@ type Options struct {
 	SNI     string
 	Private bool
 	Legacy  bool
+	Groups  bool // ask for each post-quantum group alone (TLS 1.3 only)
 }
 
 // One probes a single target.
@@ -49,6 +50,10 @@ func One(ctx context.Context, raw string, opt Options) (model.Handshake, error) 
 		if err == nil && opt.Legacy {
 			h.Legacy = legacy(ctx, t, opt)
 			h.AcceptsOld = acceptedLegacy(h.Legacy)
+		}
+		if err == nil && opt.Groups && strings.Contains(h.Protocol, "1.3") {
+			h.GroupTries = groupTries(ctx, t, opt)
+			h.PQGroups = acceptedGroups(h.GroupTries)
 		}
 	}
 	if err != nil && h.Target == "" {
@@ -81,6 +86,7 @@ func finishScore(h *model.Handshake, private bool) {
 		Chain:      h.Certs,
 		PublicWeb:  pub,
 		AcceptsOld: h.AcceptsOld,
+		PQGroups:   h.PQGroups,
 		HostKey:    h.HostKey,
 	})
 	for i := range h.Certs {
@@ -162,6 +168,10 @@ func probeOpenSSL(ctx context.Context, t Target, opt Options, withLegacy bool) (
 	if withLegacy && opt.Legacy {
 		h.Legacy = legacy(ctx, t, opt)
 		h.AcceptsOld = acceptedLegacy(h.Legacy)
+	}
+	if withLegacy && opt.Groups && strings.Contains(h.Protocol, "1.3") {
+		h.GroupTries = groupTries(ctx, t, opt)
+		h.PQGroups = acceptedGroups(h.GroupTries)
 	}
 	return h, nil
 }
