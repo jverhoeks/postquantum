@@ -311,8 +311,17 @@ func FuzzParsers(f *testing.F) {
 	f.Add([]byte(`{"default":{"x":{"version":"==1"}}}`))
 	f.Add([]byte("a==1\n-r x\nb[c] === 2.0 ; os_name=='nt'\n"))
 	f.Add([]byte(`{"engines":{"node":"^22.20 || >=24"}}`))
+	f.Add([]byte(`{"packages":[{"name":"a/b","version":"1"}],"platform":{"php":"^8.1|^8.2"},"require":{"php":">=8"}}`))
+	f.Add([]byte(`{"dependencies":{"net8.0":{"A":{"resolved":"1.0"}}},"sdk":{"version":"10.0.100"}}`))
+	f.Add([]byte(`<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="A" Version="[1,2)"/><PackageVersion Include="B"><Version>3</Version></PackageVersion></ItemGroup></Project>`))
+	f.Add([]byte(`<project><properties><v>1</v><java.version>1.8</java.version></properties><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>${v}</version></dependency></dependencies></project>`))
+	f.Add([]byte("g:a:1=runtimeClasspath\nempty=\n"))
+	f.Add([]byte("[versions]\nx = \"1\"\n[libraries]\na = { module = \"g:a\", version.ref = \"x\" }\nb = \"g:b:2\"\n"))
+	f.Add([]byte(`implementation("g:a:1.0") JavaLanguageVersion.of(17) java=21.0.2-tem`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		for _, name := range []string{"go.mod", "package-lock.json", "package.json", ".nvmrc", "Cargo.lock", "uv.lock", "Pipfile.lock", "requirements.txt"} {
+		for _, name := range []string{"go.mod", "package-lock.json", "package.json", ".nvmrc", "Cargo.lock", "uv.lock", "Pipfile.lock", "requirements.txt",
+			"composer.lock", "composer.json", "packages.lock.json", "App.csproj", "global.json",
+			"gradle.lockfile", "pom.xml", "build.gradle.kts", "libs.versions.toml", ".java-version", ".sdkmanrc"} {
 			rt, ds := parseFile(name, b, name)
 			if rt != nil {
 				_ = gradeRuntime(*rt)

@@ -16,6 +16,7 @@ import (
 	"github.com/jverhoeks/postquantum/internal/cloud"
 	"github.com/jverhoeks/postquantum/internal/deps"
 	"github.com/jverhoeks/postquantum/internal/gen"
+	"github.com/jverhoeks/postquantum/internal/gitsrc"
 	"github.com/jverhoeks/postquantum/internal/model"
 	"github.com/jverhoeks/postquantum/internal/probe"
 	"github.com/jverhoeks/postquantum/internal/ready"
@@ -43,6 +44,9 @@ type Options struct {
 	Color string
 	// Agents are extra ssh-agent sockets named with --agent.
 	Agents []string
+	// HideOK leaves ok findings out of the terminal output. The saved
+	// record and --json keep them.
+	HideOK bool
 }
 
 // NewRun starts a document. Passphrase arguments are redacted.
@@ -78,7 +82,10 @@ func Finish(run *model.Run, opt Options) (int, error) {
 			fmt.Fprintf(os.Stderr, "saved %s\n", path)
 		}
 	} else if pretty, st := report.Decide(opt.Color, os.Stdout); pretty {
+		st.HideOK = opt.HideOK
 		report.WritePretty(os.Stdout, run, st)
+	} else if opt.HideOK {
+		report.Write(os.Stdout, report.HideOK(run))
 	} else {
 		report.Write(os.Stdout, run)
 	}
@@ -675,13 +682,18 @@ func probeOpt(opt Options, legacy bool) probe.Options {
 }
 
 // Terraform scores AWS and Azure encryption settings in .tf files.
-func Terraform(path string) *model.Run {
+func Terraform(ctx context.Context, path string) *model.Run {
 	if path == "" {
 		path = "."
 	}
-	run := NewRun("terraform", []string{path})
+	run := NewRun("terraform", []string{gitsrc.Redact(path)})
 	note(run, "Terraform", "Static read of .tf files. Nothing is applied. A non-literal value is not evaluated.")
-	hits, err := tf.ScanDir(path)
+	dir, done, ok := source(ctx, run, "Terraform", path, []string{"*.tf"})
+	if !ok {
+		return run
+	}
+	defer done()
+	hits, err := tf.ScanDir(dir)
 	if err != nil {
 		add(run, "Terraform", "warn", path, err.Error())
 		return run
@@ -838,6 +850,9 @@ func redactURL(s string) string {
 var depSection = map[string]string{
 	"go": "Go", "npm": "Node.js and npm", "node": "Node.js and npm",
 	"pypi": "Python", "cargo": "Rust",
+	"maven": "Java", "java": "Java",
+	"nuget": ".NET", "dotnet": ".NET",
+	"composer": "PHP", "php": "PHP",
 }
 
 // Deps grades the crypto libraries and runtimes pinned in lockfiles.
@@ -845,10 +860,15 @@ func Deps(ctx context.Context, path string) *model.Run {
 	if path == "" {
 		path = "."
 	}
-	run := NewRun("deps", []string{path})
-	note(run, "Dependencies", "Reads go.mod, package-lock.json, package.json engines, .nvmrc, Cargo.lock, poetry.lock, uv.lock, pdm.lock, Pipfile.lock and pinned requirements*.txt. Nothing is installed or fetched.")
+	run := NewRun("deps", []string{gitsrc.Redact(path)})
+	note(run, "Dependencies", "Reads go.mod, package-lock.json, package.json engines, .nvmrc, Cargo.lock, poetry.lock, uv.lock, pdm.lock, Pipfile.lock, pinned requirements*.txt, gradle.lockfile, pom.xml, build.gradle, libs.versions.toml, packages.lock.json, .NET project files, global.json, composer.lock and composer.json. Nothing is installed or resolved: a pom.xml version inherited from a parent or BOM is not seen.")
 	note(run, "Dependencies", "A library in a lockfile is not proof the code uses it, and an unknown library is not graded. Support table checked "+deps.AsOf+".")
-	rep, err := deps.Scan(ctx, path)
+	dir, done, ok := source(ctx, run, "Dependencies", path, deps.Patterns())
+	if !ok {
+		return run
+	}
+	defer done()
+	rep, err := deps.Scan(ctx, dir)
 	if err != nil {
 		add(run, "Dependencies", "warn", scan.DisplayPath(path), err.Error())
 		return run
@@ -883,4 +903,35 @@ func Deps(ctx context.Context, path string) *model.Run {
 		run.Tables = append(run.Tables, t)
 	}
 	return run
+}
+
+// source resolves path to a directory to read. A git URL (https://,
+// ssh://, git:// or user@host:path, with an optional #branch or #tag) is
+// fetched as a shallow, sparse clone holding only the files that match
+// patterns, and removed when done is called. A local path is used as is.
+func source(ctx context.Context, run *model.Run, title, path string, patterns []string) (string, func(), bool) {
+	if _, err := os.Stat(path); err == nil || !gitsrc.LooksRemote(path) {
+		return path, func() {}, true
+	}
+	repo, err := gitsrc.Fetch(ctx, path, patterns)
+	if err != nil {
+		add(run, title, "warn", gitsrc.Redact(path), err.Error())
+		return "", nil, false
+	}
+	what := repo.URL
+	if repo.Ref != "" {
+		what += " #" + repo.Ref
+	}
+	if repo.Commit != "" {
+		what += " at " + shortCommit(repo.Commit)
+	}
+	note(run, title, "Repository "+what+": shallow clone of the matching files only, deleted after the run. Paths are relative to the repository root.")
+	return repo.Dir, func() { repo.Close() }, true
+}
+
+func shortCommit(c string) string {
+	if len(c) > 12 {
+		return c[:12]
+	}
+	return c
 }
