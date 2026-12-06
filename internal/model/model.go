@@ -2,10 +2,33 @@
 // Every command writes one of these documents for later analysis.
 package model
 
-import "time"
+import (
+	"runtime/debug"
+	"time"
+)
 
 // Version is set at build time with -ldflags "-X github.com/jverhoeks/postquantum/internal/model.Version=v1.2.3".
-var Version = "0.1.0-dev"
+// Without that, init takes the module version from the build info, so a
+// "go install ...@v1.2.3" build reports v1.2.3.
+var Version = devVersion
+
+// devVersion is the version of a build that carries no other version.
+const devVersion = "0.1.0-dev"
+
+func init() {
+	if Version == devVersion {
+		Version = moduleVersion(devVersion)
+	}
+}
+
+func moduleVersion(fallback string) string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := bi.Main.Version; v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return fallback
+}
 
 // Chrome stops trusting public CA keys that use ECDSA P-256 on this day.
 var ChromeP256Deadline = time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC)
