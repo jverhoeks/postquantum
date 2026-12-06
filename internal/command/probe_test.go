@@ -79,9 +79,10 @@ func stallServers(t *testing.T, n int) ([]string, func() int32) {
 func TestProbeJobsLimit(t *testing.T) {
 	targets, peak := stallServers(t, 8)
 	run := Probe(context.Background(), targets, Options{Timeout: 300 * time.Millisecond, Jobs: 2})
-	// The server sees a close a moment after the client's slot frees, so
-	// one extra connection can overlap. Without the limit the peak is 8.
-	if p := peak(); p < 2 || p > 3 {
+	// The server sees a close a moment after the client's slot frees, and
+	// the in-process probe redials at once, so on a slow runner both slots
+	// can overlap a close still in flight. Without the limit the peak is 8.
+	if p := peak(); p < 2 || p > 4 {
 		t.Fatalf("peak %d connections at once with --jobs 2", p)
 	}
 	if n := len(run.Sections[0].Findings); n != len(targets) {
