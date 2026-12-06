@@ -110,7 +110,7 @@ func dispatch(ctx context.Context, opt command.Options, args []string) (int, err
 		case "status":
 			return command.Finish(command.CloudStatus(), opt)
 		case "aws":
-			return command.Finish(command.CloudAWS(ctx), opt)
+			return command.Finish(command.CloudAWS(ctx, opt), opt)
 		case "azure":
 			return command.Finish(command.CloudAzure(ctx), opt)
 		default:
@@ -305,6 +305,21 @@ func colorMode(v string) (string, error) {
 	return "", fmt.Errorf("--color takes auto, always, never or plain, not %q", v)
 }
 
+func setCloud(opt *command.Options, flag, v string) {
+	switch flag {
+	case "--region":
+		opt.Region = v
+	case "--profile":
+		opt.Profile = v
+	case "--services":
+		for _, s := range strings.Split(v, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				opt.Services = append(opt.Services, s)
+			}
+		}
+	}
+}
+
 func parseGlobals(args []string) (command.Options, []string, error) {
 	opt := command.Options{Timeout: 10 * time.Second}
 	var rest []string
@@ -349,6 +364,16 @@ func parseGlobals(args []string) (command.Options, []string, error) {
 			opt.Private = true
 		case a == "--help" || a == "-h":
 			rest = append(rest, "help")
+		case a == "--region" || a == "--profile" || a == "--services":
+			v, ni, err := take(i)
+			if err != nil {
+				return opt, nil, err
+			}
+			i = ni
+			setCloud(&opt, a, v)
+		case strings.HasPrefix(a, "--region=") || strings.HasPrefix(a, "--profile=") || strings.HasPrefix(a, "--services="):
+			k, v, _ := strings.Cut(a, "=")
+			setCloud(&opt, k, v)
 		case a == "--save-dir":
 			v, ni, err := take(i)
 			if err != nil {
@@ -512,7 +537,8 @@ Usage:
   pqcheck roots [TARGET|FILE...]
   pqcheck terraform [PATH|GIT-URL]
   pqcheck deps [PATH|GIT-URL]   (Go, npm, Python, Rust, Java, .NET, PHP)
-  pqcheck cloud status|aws|azure
+  pqcheck cloud status|azure
+  pqcheck cloud aws [--region R] [--profile P] [--services s3,elbv2,...]
   pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
   pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]
 
@@ -539,6 +565,12 @@ IAM Roles Anywhere can.
 GIT-URL is https://, ssh://, git:// or user@host:path, with an optional
 #branch or #tag. deps and terraform fetch only the files they read, with
 the git binary and your usual git credentials, into a temporary directory.
+
+cloud aws grades the live resources in one region: elbv2 (ALB/NLB listeners),
+elb (classic), acm, acm-pca, kms, s3, cloudfront (global), apigateway, rds
+(Aurora, RDS, DocumentDB), vpn, transfer, opensearch. The region is --region,
+else AWS_REGION, AWS_DEFAULT_REGION, then ~/.aws/config. It uses the AWS SDK
+and the usual credentials (env, profile, SSO, roles). Calls are read-only.
 
 Every command writes pqcheck-data/<time>-<command>.json unless --no-save.
 The archive stores public certificates and findings. It refuses a private key.

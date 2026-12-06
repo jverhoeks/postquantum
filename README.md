@@ -10,7 +10,7 @@ Capability statements below were checked on 5 December 2026.
 
 ## Install
 
-Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The AWS CLI and Azure CLI are used only by `cloud aws` and `cloud azure`.
+Go 1.27 or later. OpenSSH and OpenSSL are used when a check needs them. The legacy TLS 1.0, 1.1 and SHA-1 checks work with the LibreSSL `openssl` that ships with macOS. Listing which ML-KEM groups a server accepts needs OpenSSL 3.5 or later (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
 
 ```
 go install github.com/jverhoeks/postquantum/cmd/pqcheck@latest
@@ -43,14 +43,15 @@ pqcheck certs [PATH...]
 pqcheck roots [TARGET|FILE...]
 pqcheck terraform [PATH|GIT-URL]
 pqcheck deps [PATH|GIT-URL]
-pqcheck cloud status|aws|azure
+pqcheck cloud status|azure
+pqcheck cloud aws [--region R] [--profile P] [--services s3,elbv2,...]
 pqcheck gen ssh [--type mldsa44-ed25519|ed25519|ecdsa-p384|rsa-4096]
 pqcheck gen cert [--alg mldsa65|mldsa44|mldsa87|ec-p384|ec-p521|rsa-3072|rsa-4096]
 ```
 
-`doctor` prints the provider list and the local SSH client. `workstation` adds user keys and local database clients. `server` looks at `sshd`, listeners, certificate directories, and database server settings. `scan` runs both. `cloud status` prints the capability list and does not call a cloud API.
+`doctor` prints the provider list and the local SSH client. `workstation` adds user keys and local database clients. `server` looks at `sshd`, listeners, certificate directories, and database server settings. `scan` runs both. `cloud status` prints the capability list and does not call a cloud API. `cloud aws` grades the live resources in one region (see [AWS resources in a region](#aws-resources-in-a-region)).
 
-Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`, `--color auto|always|never`, `--no-color`, `--plain`, `--hide-ok`.
+Global flags: `--json`, `--strict`, `--no-save`, `--save-dir DIR`, `--timeout 10s`, `--openssl PATH`, `--bundle FILE`, `--sni NAME`, `--public`, `--private`, `--jobs 8`, `--color auto|always|never`, `--no-color`, `--plain`, `--hide-ok`. `cloud aws` also takes `--region`, `--profile` and `--services`.
 
 ### Output
 
@@ -313,6 +314,33 @@ Key exchange, which is not a certificate:
 
 `pqcheck cloud status` prints this list. `pqcheck terraform` scores `.tf` files and adds a separate "Not available yet" section for the platform gaps. A gap does not turn a correctly set PQ listener policy into an alarm.
 
+## AWS resources in a region
+
+`pqcheck cloud aws` reads the live resources in one region with the AWS SDK for Go and grades each one. No AWS CLI is needed. It only calls `List`, `Describe` and `Get` operations. Credentials come from the usual places: environment variables, `~/.aws/config` and `~/.aws/credentials`, SSO (`aws sso login`), and instance or container roles. A role that needs MFA asks for the code on the terminal. The region is `--region`, else `AWS_REGION`, else `AWS_DEFAULT_REGION`, else the region in `~/.aws/config` for `--profile` (or `AWS_PROFILE`). Every list call follows all pages.
+
+```
+pqcheck cloud aws --region eu-west-1
+pqcheck cloud aws --region us-east-1 --profile audit --services s3,alb,kms
+pqcheck cloud aws --region eu-west-1 --hide-ok --json
+```
+
+| `--services` name | What is read | How it is graded |
+|---|---|---|
+| `elbv2` (`alb`, `nlb`) | HTTPS and TLS listeners | `SslPolicy`: a PQ policy is pq-hybrid, a CNSA 2.0 policy is pq-pure, `ELBSecurityPolicy-2016-08` and older are alarms |
+| `elb` (`classic`) | HTTPS and SSL listeners | Always an alarm: no TLS 1.3 and no PQ policy |
+| `acm` | Issued certificates | Key algorithm. ACM issues RSA and ECDSA only |
+| `acm-pca` | Private CAs | `ML_DSA_*` is pq-pure. Anything else gets a "create a new ML-DSA CA" action |
+| `kms` | Asymmetric customer keys | `ML_DSA_*` and `ML_KEM_*` are post-quantum. Symmetric, HMAC and AWS managed keys are counted, not graded |
+| `s3` | Buckets in the region and their bucket policy | The endpoint does hybrid ML-KEM for clients that offer it. A bucket whose policy does not deny `aws:SecureTransport = false` is graded down |
+| `cloudfront` | Distributions (global) | Viewer minimum protocol. The default `*.cloudfront.net` certificate means TLS 1.0. An `http-only` origin is graded down |
+| `apigateway` | REST custom domains and REST APIs, HTTP and WebSocket domains | A security policy with `PQ` in the name is pq-hybrid. `TLS_1_0`, the default, is an alarm. HTTP and WebSocket APIs have no PQ policy |
+| `rds` (`aurora`, `docdb`) | DB clusters and standalone instances | PostgreSQL 18 needs `ssl_groups` with `X25519MLKEM768`. Aurora MySQL 8.4.8, DocumentDB 8.0.3, RDS MySQL 8.4.11 and MariaDB 12.3.3 or later negotiate it themselves. Older versions get an upgrade action |
+| `vpn` | Site-to-Site VPN tunnels | ML-KEM (methods 35, 36, 37) in the phase 1 and phase 2 additional key exchanges of every tunnel. `optional` and IKEv1 are graded down |
+| `transfer` (`sftp`) | Transfer Family servers | The SSH key exchanges in the security policy. `TransferSecurityPolicy-2025-03` is pq-hybrid. `2018-11`, the CloudFormation default, is an alarm |
+| `opensearch` | Domains | `EnforceHTTPS` off or a TLS 1.0 policy is an alarm. A policy with `PQ` in the name is pq-hybrid |
+
+A service the credentials cannot read becomes one note ("access denied") and the run continues. Each service stops at 100 resources and says so, and has three minutes before it gives up. Resource names and ARNs are printed in the report and saved in `pqcheck-data/`.
+
 ## Azure, same date
 
 Front Door Standard already includes `X25519MLKEM768` and `SecP256r1MLKEM768`. That does not cover the origin hop and it is not an ML-DSA certificate. App Service and Functions have started offering `X25519MLKEM768`, with no switch to require it. Key Vault and Managed HSM have no ML-DSA or ML-KEM key type, so a post-quantum certificate cannot be created there yet. Application Gateway policy `AppGwSslPolicy20220101` is classical TLS 1.2 and 1.3. The 2015 and 2017 policies are old.
@@ -361,4 +389,4 @@ Push a tag such as `v0.2.0` to publish a release. The `release` workflow runs th
 
 ## Layout
 
-`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. There are no third-party modules.
+`cmd/pqcheck` is the CLI. `internal/score` is the rubric. `internal/ready` is the dated provider list. `internal/probe` speaks TLS, STARTTLS, SSH, Redis, and SQL Server. `internal/tf` reads Terraform. `internal/gitsrc` fetches a git URL for `deps` and `terraform`. `internal/deps` reads lockfiles and holds the library support table. `internal/gen` writes keys and certificates. `internal/cloud` reads AWS with the AWS SDK for Go v2, the only third-party module.

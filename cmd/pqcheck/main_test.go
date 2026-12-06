@@ -136,3 +136,19 @@ func TestParseColorFlags(t *testing.T) {
 		t.Fatalf("--color never: %q %v", opt.Color, err)
 	}
 }
+
+func TestParseCloudFlags(t *testing.T) {
+	opt, rest, err := parseGlobals([]string{"cloud", "aws", "--region", "eu-central-1", "--profile=audit", "--services", "s3, alb", "--services=kms"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opt.Region != "eu-central-1" || opt.Profile != "audit" || strings.Join(opt.Services, ",") != "s3,alb,kms" {
+		t.Errorf("opt = %+v", opt)
+	}
+	if strings.Join(rest, " ") != "cloud aws" {
+		t.Errorf("rest = %v", rest)
+	}
+	if _, _, err := parseGlobals([]string{"--region"}); err == nil {
+		t.Error("--region without a value should fail")
+	}
+}
