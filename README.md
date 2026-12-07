@@ -10,7 +10,7 @@ Capability statements below were checked on 5 December 2026.
 
 ## Install
 
-Go 1.27 or later. The TLS, STARTTLS and SSH probes run in-process with Go's own TLS and a small SSH reader, so they need no `openssl` or `ssh` binary. OpenSSL 3.5 or later is used only as a fallback, for the one thing Go's TLS lacks: pure ML-KEM-768 (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The local `ssh -Q`, `ssh -G` and `sshd -T` checks and `gen` still use the installed OpenSSH and OpenSSL. `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
+Go 1.27.4 or later (earlier 1.27 releases have a `net/http` vulnerability, GO-2026-6859). The TLS, STARTTLS and SSH probes run in-process with Go's own TLS and a small SSH reader, so they need no `openssl` or `ssh` binary. OpenSSL 3.5 or later is used only as a fallback, for the one thing Go's TLS lacks: pure ML-KEM-768 (`brew install openssl@3`, then `--openssl $(brew --prefix openssl@3)/bin/openssl`). The local `ssh -Q`, `ssh -G` and `sshd -T` checks and `gen` still use the installed OpenSSH and OpenSSL. `cloud aws` uses the AWS SDK for Go and needs no AWS CLI. The Azure CLI is used only by `cloud azure`.
 
 ```
 go install github.com/jverhoeks/postquantum/cmd/pqcheck@latest

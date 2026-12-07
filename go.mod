@@ -1,6 +1,6 @@
 module github.com/jverhoeks/postquantum
 
-go 1.27
+go 1.27.4
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -20,7 +20,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0
 	github.com/aws/aws-sdk-go-v2/service/transfer v1.86.11
-	github.com/aws/smithy-go v1.28.11
+	github.com/aws/smithy-go v1.28.13
 )
 
 require (
