@@ -1,5 +1,13 @@
 # pqcheck
 
+## News · 8 December 2026
+
+Chrome plans to reject publicly trusted TLS chains containing a P-256 CA key starting **15 March 2027**. Even a site with a P-384 leaf can be affected if its intermediate CA uses P-256. Inspect the chain with `pqcheck roots example.com`. [Chrome Security Team announcement](https://blog.google/security/keeping-https-connections-safe-in-chrome/)
+
+pqcheck v0.2.0 applies a broader migration policy. It flags P-256 certificates, SSH host keys and plain P-256 key exchange as errors. Use `pqcheck deps .` to see which detected libraries support P-384 as an interim classical option.
+
+## Overview
+
 `pqcheck` looks at SSH, TLS, certificates, databases, Terraform, and AWS or Azure, then says what is post-quantum, what is still classical, and what is old enough to alarm.
 
 It is a read-only checker plus a generator for a private ML-DSA certificate and a hybrid SSH key. It does not install trust anchors and it does not change cloud resources.
@@ -81,7 +89,7 @@ Needs attention
 pqcheck 0.1.0-dev · workstation · 2026-12-06 11:53 UTC
 ~/.ssh
 
- ◐ CLASSICAL CRYPTO IN USE   ◐ 5 watch  ✓ 1 ok  · 2 info
+ ✗ ACTION NEEDED   ✗ 1 fail  ◐ 4 watch  ✓ 1 ok  · 2 info
 post-quantum ░░░░░░░░░░░░░░░░░░░░ 0/5  elliptic 2 · rsa 2
 
 ── SSH client ──────────────────────────────────────────────────────────────────────────────────────
@@ -95,8 +103,8 @@ post-quantum ░░░░░░░░░░░░░░░░░░░░ 0/5  e
           the hybrid name first, then the rest of the algorithms this ssh actually supports.
 
 ── SSH keys ────────────────────────────────────────────────────────────────────────────────────────
-  ◐ WATCH ~/.ssh/ci_ecdsa.pub  ecdsa-sha2-nistp256 256  SHA256:3nnTi+RtQj5U9R0cNGmxGweIxUHT19wsfBqhYYHlMeM  elliptic  █████░░░░░  55
-          • ECDSA P-256 signature. Prefer ssh-mldsa44-ed25519 or a P-384 host key for anything new.
+  ✗ FAIL  ~/.ssh/ci_ecdsa.pub  ecdsa-sha2-nistp256 256  SHA256:3nnTi+RtQj5U9R0cNGmxGweIxUHT19wsfBqhYYHlMeM  elliptic  ███░░░░░░░  35
+          ✗ ECDSA P-256 signature. P-256 is an error. Use ecdsa-sha2-nistp384 or ssh-mldsa44-ed25519.
   ◐ WATCH ~/.ssh/deploy_rsa.pub  ssh-rsa 2048  SHA256:FNizeRy4tDhXB8WaGt+nk6yfU94R8uyRSEox+EIgaEM  rsa       █████░░░░░  50
           • RSA 2048 SSH key.
   ◐ WATCH ~/.ssh/id_ed25519.pub  ssh-ed25519 256  SHA256:hMsjyroJGczxRNViexhockvCDni63U7evmQf8ee/USk  elliptic  ███████░░░  70
@@ -115,9 +123,9 @@ post-quantum ░░░░░░░░░░░░░░░░░░░░ 0/5  e
   › Every SSH key without a post-quantum signature, worst first. ID is the start of the SHA-256
     fingerprint. Replace RSA and old keys; keep Ed25519 beside a new hybrid key: pqcheck gen ssh
   ID          Name        Key           Path
+  3nnTi+RtQj  ci_ecdsa    nistp256      ~/.ssh/ci_ecdsa.pub
   FNizeRy4tD  deploy_rsa  rsa 2048      ~/.ssh/deploy_rsa.pub
   k6+C+e2Jfs  legacy.pem  PEM rsa 2048  ~/.ssh/legacy.pem
-  3nnTi+RtQj  ci_ecdsa    nistp256      ~/.ssh/ci_ecdsa.pub
   hMsjyroJGc  id_ed25519  ed25519       ~/.ssh/id_ed25519.pub
 
 Next steps
@@ -207,7 +215,7 @@ watch ~/.ssh/authorized_keys:4  ssh-rsa 3072  SHA256:...  rsa 55 mixed
 watch ~/.ssh/svc.pub  PEM rsa 2048  SHA256:...  rsa 50 mixed
 ```
 
-Keys are parsed in Go, not with `ssh-keygen`. Only the file and line, key type, size and fingerprint are printed. The key comment is kept in the JSON run file only. A line that is not a public key is counted ("2 line(s) are not OpenSSH public keys"), never echoed. A PEM `PUBLIC KEY` (for example a key-pair login to a database service) is graded and marked as not usable by ssh. A file named `.pub` that holds a private key is a `warn`, and its contents are not shown. For an OpenSSH private key with no `.pub`, only the public half in its unencrypted header is read, so no passphrase is needed. `authorized_keys` lines with options such as `from=` or `command=` are read too. Ed25519 is `elliptic` and not an alarm. RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
+Keys are parsed in Go, not with `ssh-keygen`. Only the file and line, key type, size and fingerprint are printed. The key comment is kept in the JSON run file only. A line that is not a public key is counted ("2 line(s) are not OpenSSH public keys"), never echoed. A PEM `PUBLIC KEY` (for example a key-pair login to a database service) is graded and marked as not usable by ssh. A file named `.pub` that holds a private key is a `warn`, and its contents are not shown. For an OpenSSH private key with no `.pub`, only the public half in its unencrypted header is read, so no passphrase is needed. `authorized_keys` lines with options such as `from=` or `command=` are read too. Ed25519 is `elliptic` and not an alarm. ECDSA P-256, RSA below 2048, DSA, and the OpenSSH 10.4 experimental name `ssh-mldsa44-ed25519@openssh.com` are alarms. P-384 is the interim classical host key. `pqcheck server` reads `sshd -T` when it can, or `/etc/ssh/sshd_config`, and grades the host keys.
 
 Example, 5 December 2026: `ssh://github.com` negotiates `mlkem768x25519-sha256` with an Ed25519 host key, and is an alarm because GitHub still offers `ssh-rsa`.
 
@@ -234,7 +242,7 @@ Each library in the support table gets one of:
 - `info`: support depends on a backend (liboqs, the system OpenSSL), the library has no PQ support but is often pulled in by another package (ring, PyNaCl, node-forge), or the name is not the library people expect (`oqs` on PyPI is not Open Quantum Safe).
 - `warn`: a version below a security floor. Today this is only liboqs-python before 0.16.0.2 (GHSA-w696-4vrr-x6x3).
 
-The first version that counts as post-quantum ready, checked on 6 December 2026:
+The first version that counts as post-quantum ready, checked on 8 December 2026:
 
 | Ecosystem | PQ ready from | No PQ (move off, or ignore if transitive) |
 |---|---|---|
@@ -247,6 +255,8 @@ The first version that counts as post-quantum ready, checked on 6 December 2026:
 | PHP | paragonie/sodium_compat 2.6.0 or 1.25.0, paragonie/pqcrypto_compat 0.1.0, web-token/jwt-framework 4.3.0 (needs PHP 8.4+ and OpenSSL 3.5+) | phpseclib, firebase/php-jwt, lcobucci/jwt |
 
 PHP has no PQ API of its own, and .NET's PQ classes and TLS depend on the OS, so for both the runtime row is `info` or a version floor, not a promise. A Java version in `pom.xml` or a Gradle toolchain is the compile target, not the JDK that runs the code, so only a pinned JDK (`.java-version`, `.sdkmanrc`) is graded. Every row in `internal/deps/rules.go` has a source link (a changelog or release list where there is one, otherwise the registry page). A library not in the table is not graded.
+
+P-384 is the interim classical curve. These stacks can use it today, with no new minimum version: Go (`crypto/elliptic.P384` and `tls.CurveP384`, not a default key share; set `CurvePreferences`; Go 1.26 also has `SecP384r1MLKEM1024`), Node (`secp384r1`), the JDK (`SunEC`), .NET (`ECCurve.NamedCurves.nistP384`), OpenSSL (`prime384v1`), Python `ec.SECP384R1()`, rustls `SECP384R1` (add it; the default list is `X25519MLKEM768` then `X25519`), Bouncy Castle, and SSH `ecdsa-sha2-nistp384`. bctls 1.86 puts `SecP384r1MLKEM1024` in the default groups. `@noble/post-quantum` 0.5.0 has an ML-KEM hybrid with P-384; prefer the X25519 hybrid. A pure ML-KEM crate does not speak curves, so it gets no P-384 note. `ring` can do P-384 and still has no post-quantum algorithms.
 
 A lockfile entry is not proof that the code uses the library. Only a `warn` changes the exit code, and only with `--strict`. "Dependencies to update" at the end lists every `watch` and `warn` with the version to move to.
 
@@ -270,7 +280,7 @@ Each service with a certificate or an encrypted session gets one family:
 | --- | --- |
 | pq-hybrid | A post-quantum algorithm paired with a classical one: `X25519MLKEM768`, `SecP256r1MLKEM768`, `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, an `ssh-mldsa44-ed25519` key, a certificate with a composite ML-DSA signature, or a PQ load balancer policy |
 | pq-pure | Post-quantum with no classical half: ML-KEM-1024 on its own (CNSA 2.0 policies), a certificate with an ML-DSA or SLH-DSA key, or an ML-DSA or ML-KEM KMS key |
-| elliptic | X25519, P-256, P-384, P-521, Ed25519 |
+| elliptic | X25519, P-384, P-521, Ed25519. P-256 is the same family and is an alarm |
 | rsa | RSA signatures or key exchange |
 | old | SSL, TLS before 1.2, SHA-1, DSA, CBC, 3DES, RC4, SSH `ssh-rsa`, DH group1 |
 
@@ -281,7 +291,7 @@ Each live TLS or SSH service also shows three parts, so you can see what is alre
 ```
   ✗ FAIL  www.example.com                       pq-hybrid ██████░░░░  60
           key exchange ✓ X25519MLKEM768, TLS 1.3
-          certificate  ! ECDSA P-256
+          certificate  ! ECDSA P-384
           old crypto   ✗ accepts TLSv1.0, AES128-SHA (RSA key exchange)
 ```
 
@@ -291,7 +301,7 @@ Hybrid key exchange scores 85 and pure ML-KEM key exchange scores 75. A hybrid s
 
 A certificate's family follows its own key. An EC leaf signed by an ML-DSA CA is `elliptic`: the issuer's signature is post-quantum, but the leaf key is still quantum-vulnerable, and the reason line says so. An ML-DSA leaf under an EC CA is `pq-pure`, with a note about the classical issuer. `pq-hybrid` is kept for composite signature names that carry both halves.
 
-Plain RSA and a modern elliptic curve are not alarms by themselves. A public CA key that is ECDSA P-256 and still valid on 15 March 2027 is an alarm. A leaf that expires before that date is a renewal warning. A private P-256 CA is a warning, not the Chrome interstitial. The tool refuses to create a new P-256 CA or key.
+Plain RSA, P-384, P-521, X25519, and Ed25519 are not alarms by themselves. ECDSA P-256 is an alarm on a leaf, a CA, a key exchange, an SSH host key, and a key algorithm, including a private CA and a certificate that expires before 15 March 2027. A public chain that still has a P-256 CA key on that date is also what Chrome will reject. P-384 is the interim classical curve. A hybrid such as `SecP256r1MLKEM768` stays `pq-hybrid`: ML-KEM still protects recorded traffic, and the P-256 half is the curve to retire. The tool refuses to create a new P-256 CA or key.
 
 ## What is saved
 

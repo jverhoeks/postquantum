@@ -558,9 +558,11 @@ Targets:
 
 Scores are pq-hybrid, pq-pure, elliptic, rsa, or old. Old protocols, and a service that still
 accepts them, are alarms even when the live handshake is modern.
-A new P-256 CA is refused. Public ACM, load balancers, API Gateway, and
-CloudFront cannot present an ML-DSA certificate yet. Private CA, KMS, and
-IAM Roles Anywhere can.
+ECDSA P-256 is an error: a leaf, a CA, a key exchange, an SSH host key, and a
+key algorithm. P-384 is the interim classical curve. X25519 and Ed25519 are
+mixed, not alarms. A new P-256 key is refused. Public ACM, load balancers,
+API Gateway, and CloudFront cannot present an ML-DSA certificate yet.
+Private CA, KMS, and IAM Roles Anywhere can.
 
 GIT-URL is https://, ssh://, git:// or user@host:path, with an optional
 #branch or #tag. deps and terraform fetch only the files they read, with

@@ -42,7 +42,7 @@ var NamedP256Roots = []string{
 
 // Score is the encryption grade for one service, certificate, key, or Terraform resource.
 // Family is pq-hybrid, pq-pure, elliptic, rsa, or old. Alarm is set when the negotiated
-// cryptography is old or the peer still accepts old protocols or ciphers.
+// cryptography is old, when a key or group is P-256, or when the peer still accepts old protocols or ciphers.
 type Score struct {
 	Name    string   `json:"name"`
 	Kind    string   `json:"kind"`

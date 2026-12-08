@@ -187,6 +187,17 @@ version = "5.1.0"
 			t.Errorf("%s %s has no source", c.eco, c.name)
 		}
 	}
+	rustls := find(t, rep, "cargo", "rustls")
+	if !strings.Contains(rustls.Detail, "P-384:") || !strings.Contains(rustls.Detail, "SECP384R1") {
+		t.Errorf("rustls P-384 note: %s", rustls.Detail)
+	}
+	mlkem := find(t, rep, "npm", "mlkem")
+	if strings.Contains(mlkem.Detail, "P-384:") {
+		t.Errorf("pure ML-KEM crate should not get a P-384 note: %s", mlkem.Detail)
+	}
+	if goLine := find(t, rep, "go", "go"); !strings.Contains(goLine.Detail, "CurveP384") {
+		t.Errorf("go runtime P-384 note: %s", goLine.Detail)
+	}
 	var nodes []Result
 	for _, r := range rep.Results {
 		if r.Eco == "node" {

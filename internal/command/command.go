@@ -131,7 +131,7 @@ func addScore(run *model.Run, title string, s model.Score) {
 func catalog(run *model.Run) {
 	note(run, "Context", "Key exchange comes first: TLS X25519MLKEM768 and SSH mlkem768x25519-sha256. Signatures are next: SSH ssh-mldsa44-ed25519, and ML-DSA for a private CA. Public web certificates are not ML-DSA yet.")
 	note(run, "Context", "On 2 December 2026, NSA, ONCD, and CISA guidance was backed the same day by Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft, OpenAI, and Oracle.")
-	note(run, "Context", "Chrome stops trusting public CA keys that use ECDSA P-256 on 15 March 2027. A leaf that expires earlier is a renewal warning. A certificate still valid that day, on a public chain, is a failure.")
+	note(run, "Context", "ECDSA P-256 is a failure on a leaf, a CA, a key exchange, an SSH host key, and a key algorithm. P-384 is the interim classical curve. X25519 and Ed25519 stay mixed. Chrome also stops trusting public P-256 CA keys on 15 March 2027.")
 	note(run, "Context", "Capability list checked "+ready.Checked+".")
 	addItems(run, "AWS certificates you can create", ready.AWSCertDone())
 	addItems(run, "AWS certificates and services that cannot do this yet", ready.AWSCertUnavailable())

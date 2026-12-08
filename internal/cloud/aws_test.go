@@ -523,7 +523,7 @@ func TestAWSRegionInventory(t *testing.T) {
 		"elbv2-listener web:8443":         {90, false},
 		"elbv2-listener api:443":          {60, false}, // from the second page
 		"elb-listener legacy:443":         {15, true},
-		"acm-certificate www.example.com": {60, false},
+		"acm-certificate www.example.com": {35, true},
 		"acm-pca pq-root":                 {90, false},
 		"acm-pca old-sub":                 {50, false},
 		"kms-key alias/signing":           {90, false},
@@ -770,6 +770,8 @@ func TestACMCertAction(t *testing.T) {
 		{acmtypes.CertificateTypePrivate, rsa, "ML-DSA private CA"},
 		{acmtypes.CertificateTypeImported, rsa, "imports only RSA and ECDSA"},
 		{acmtypes.CertificateTypeImported, score.PolicyScore("a", "aws", "arn", "", "RSA_1024", ""), "too short"},
+		{acmtypes.CertificateTypeAmazonIssued, score.PolicyScore("a", "aws", "arn", "", "EC_prime256v1", ""), "P-384"},
+		{acmtypes.CertificateTypePrivate, score.PolicyScore("a", "aws", "arn", "", "EC_prime256v1", ""), "ML-DSA CA"},
 		{acmtypes.CertificateTypePrivate, score.PolicyScore("a", "aws", "arn", "", "ML_DSA_65", ""), ""},
 	}
 	for _, c := range cases {

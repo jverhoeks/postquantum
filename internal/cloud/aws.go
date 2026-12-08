@@ -348,6 +348,16 @@ func acmCertAction(typ acmtypes.CertificateType, sc model.Score) string {
 		return ""
 	}
 	if sc.Alarm {
+		if sc.Family == "elliptic" {
+			switch typ {
+			case acmtypes.CertificateTypePrivate:
+				return "Reissue this certificate on P-384 or RSA of at least 3072 bits. A private certificate can come from an ML-DSA CA. P-256 is an error."
+			case acmtypes.CertificateTypeImported:
+				return "Reissue this certificate on P-384 or RSA of at least 3072 bits and import it again. ACM imports only RSA and ECDSA. P-256 is an error."
+			default:
+				return "Reissue this certificate on P-384 or RSA of at least 3072 bits. ACM public certificates cannot be ML-DSA. P-256 is an error."
+			}
+		}
 		return "Replace this certificate. Its key is too short to trust."
 	}
 	switch typ {

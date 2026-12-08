@@ -281,6 +281,25 @@ func gradeDeps(all []Dep, byFile map[string][]Dep) []Result {
 }
 
 func grade(r *rule, d Dep, same []Dep) Result {
+	return withP384(gradeRule(r, d, same), r.P384)
+}
+
+func withP384(res Result, note string) Result {
+	if note == "" {
+		return res
+	}
+	res.Detail = strings.TrimSpace(res.Detail)
+	if res.Detail != "" && !strings.HasSuffix(res.Detail, ".") {
+		res.Detail += "."
+	}
+	if res.Detail != "" {
+		res.Detail += " "
+	}
+	res.Detail += "P-384: " + note
+	return res
+}
+
+func gradeRule(r *rule, d Dep, same []Dep) Result {
 	res := Result{Eco: d.Eco, Name: d.Name, Version: d.Version, File: d.File, Source: r.Source}
 	switch {
 	case r.Wrong != "":

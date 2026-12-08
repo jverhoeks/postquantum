@@ -366,7 +366,7 @@ var reasonKeys = []struct {
 	kind int
 	keys []string
 }{
-	{kindBad, []string{"still accepts", "no forward secrecy", "no post-quantum half", "is expired", "too small", "are broken", "plaintext", "old signature", "old construction", "without starttls"}},
+	{kindBad, []string{"still accepts", "no forward secrecy", "no post-quantum half", "is expired", "too small", "are broken", "plaintext", "old signature", "old construction", "without starttls", "is an error"}},
 	{kindCaution, []string{"dies first", "before chrome", "outside chrome", "tls 1.2", "classical", "quantum-vulnerable", "covers", "not a known", "not openssh", "cannot present"}},
 	{kindGood, []string{"hybrid post-quantum", "pure post-quantum", "post-quantum groups", "post-quantum key", "ml-kem-1024", "ml-dsa"}},
 }

@@ -10,13 +10,43 @@ import (
 )
 
 func TestSessionPQGood(t *testing.T) {
-	leaf := model.CertRecord{CommonName: "www.example", PublicKeyAlgorithm: "ECDSA", Curve: "P-256", P256: true, Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA256", DaysValid: 90, DaysRemaining: 40}
+	leaf := model.CertRecord{CommonName: "www.example", PublicKeyAlgorithm: "ECDSA", Curve: "P-384", Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA384", DaysValid: 90, DaysRemaining: 40}
 	s := SessionScore(Session{
 		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
 		Leaf: &leaf,
 	})
 	if s.Alarm || s.Family != "pq-hybrid" || s.Band != "good" || s.Points < 80 {
 		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestP256LeafIsAlarm(t *testing.T) {
+	leaf := model.CertRecord{CommonName: "www.example", PublicKeyAlgorithm: "ECDSA", Curve: "P-256", P256: true, Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA256", DaysValid: 90, DaysRemaining: 40}
+	s := SessionScore(Session{
+		Name: "www.example:443", Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768",
+		Leaf: &leaf, LegacyChecked: true,
+	})
+	if !s.Alarm || s.Family != "pq-hybrid" || s.Band != "alarm" || s.Points > 35 {
+		t.Fatalf("got %+v", s)
+	}
+	parts := partsOf(s)
+	if parts["key exchange"].State != "pq" || parts["certificate"].State != "broken" {
+		t.Fatalf("parts %+v", s.Parts)
+	}
+	if hasText(s.Reasons, "this can wait") {
+		t.Fatalf("P-256 leaf should not be told to wait: %v", s.Reasons)
+	}
+	kex := SessionScore(Session{Name: "h", Kind: "tls", Protocol: "TLSv1.3", Kex: "P-256"})
+	if !kex.Alarm || kex.Family != "elliptic" || kex.Points > 35 || partsOf(kex)["key exchange"].State != "broken" {
+		t.Fatalf("plain P-256 kex %+v", kex)
+	}
+	hybrid := SessionScore(Session{Name: "h", Kind: "tls", Protocol: "TLSv1.3", Kex: "SecP256r1MLKEM768"})
+	if hybrid.Alarm || hybrid.Family != "pq-hybrid" || !hasText(hybrid.Reasons, "protected by ML-KEM") {
+		t.Fatalf("hybrid P-256 half %+v", hybrid)
+	}
+	p384 := SessionScore(Session{Name: "h", Kind: "tls", Protocol: "TLSv1.3", Kex: "P-384"})
+	if p384.Alarm || !hasText(p384.Reasons, "interim classical curve") {
+		t.Fatalf("P-384 kex %+v", p384)
 	}
 }
 
@@ -88,8 +118,12 @@ func TestP256CADeadline(t *testing.T) {
 	early := ca
 	early.NotAfter = time.Date(2027, 1, 26, 0, 0, 0, 0, time.UTC)
 	s2 := CertScore(early, true, early.NotAfter, time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
-	if s2.Alarm {
-		t.Fatalf("cert that dies before the cutoff should not alarm on the CA rule: %+v", s2)
+	if !s2.Alarm || s2.Points > 35 || !hasText(s2.Reasons, "already an error") {
+		t.Fatalf("P-256 CA that dies before the cutoff is still an error: %+v", s2)
+	}
+	priv := CertScore(ca, false, ca.NotAfter, time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
+	if !priv.Alarm || !hasText(priv.Reasons, "private CA") {
+		t.Fatalf("private P-256 CA %+v", priv)
 	}
 }
 
@@ -128,6 +162,14 @@ func TestKMSKeySpecs(t *testing.T) {
 	if kem.Alarm || kem.Family != "pq-pure" {
 		t.Fatalf("kem %+v", kem)
 	}
+	p256 := PolicyScore("k", "terraform", "a.tf:3", "", "EC_prime256v1", "")
+	if !p256.Alarm || p256.Family != "elliptic" || p256.Points > 35 {
+		t.Fatalf("P-256 key algo %+v", p256)
+	}
+	p384 := PolicyScore("k", "terraform", "a.tf:4", "", "EC_secp384r1", "")
+	if p384.Alarm || p384.Family != "elliptic" || !hasText(p384.Reasons, "interim classical curve") {
+		t.Fatalf("P-384 key algo %+v", p384)
+	}
 }
 
 func TestOldSSHList(t *testing.T) {
@@ -160,6 +202,17 @@ func TestPQSplit(t *testing.T) {
 		if s.Family != c.family {
 			t.Errorf("%s family %q, want %q", c.kex, s.Family, c.family)
 		}
+		if c.kex == "SecP256r1MLKEM768" && s.Alarm {
+			t.Errorf("SecP256r1MLKEM768 should stay a hybrid, not an error: %+v", s)
+		}
+	}
+	key := SSHKeyScore("k", "x", "ecdsa-sha2-nistp256", 256, false)
+	if !key.Alarm || key.Points > 35 || !hasText(key.Reasons, "P-256 is an error") {
+		t.Errorf("nistp256 key %+v", key)
+	}
+	wide := SSHKeyScore("k", "x", "ecdsa-sha2-nistp384", 384, false)
+	if wide.Alarm || !hasText(wide.Reasons, "interim classical host key") {
+		t.Errorf("nistp384 key %+v", wide)
 	}
 	if f := SSHKeyScore("k", "x", "ssh-mldsa44-ed25519", 0, false).Family; f != "pq-hybrid" {
 		t.Errorf("ssh-mldsa44-ed25519 family %q", f)
@@ -258,6 +311,7 @@ func partsOf(sc model.Score) map[string]model.Part {
 // Server profiles with the expected verdict. The two downgradable servers
 // both fail, and the post-quantum one scores higher.
 func TestSessionProfiles(t *testing.T) {
+	p384 := model.CertRecord{CommonName: "www.example.com", PublicKeyAlgorithm: "ECDSA", Curve: "P-384", Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA384", DaysValid: 90, DaysRemaining: 50}
 	p256 := model.CertRecord{CommonName: "www.example.com", PublicKeyAlgorithm: "ECDSA", Curve: "P-256", P256: true, Family: "elliptic", SignatureAlgorithm: "ECDSA-SHA256", DaysValid: 90, DaysRemaining: 50}
 	rsa1024 := model.CertRecord{CommonName: "old.example.com", PublicKeyAlgorithm: "RSA", Bits: 1024, Family: "rsa", DaysValid: 365, DaysRemaining: 100}
 	cases := []struct {
@@ -268,21 +322,23 @@ func TestSessionProfiles(t *testing.T) {
 		minPts, maxPts     int
 		kex, cert, oldPart string
 	}{
-		{"pq and clean", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256, LegacyChecked: true},
+		{"pq and clean", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p384, LegacyChecked: true},
 			false, "good", 80, 100, "pq", "classical", "ok"},
-		{"pq but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256, LegacyChecked: true,
+		{"pq but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p384, LegacyChecked: true,
 			AcceptsOld: []string{"TLSv1.0", "AES128-SHA (RSA key exchange)"}, AcceptsTLS12: true},
 			true, "alarm", 60, 60, "pq", "classical", "broken"},
-		{"classical but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p256, LegacyChecked: true,
+		{"pq but P-256 leaf", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256, LegacyChecked: true},
+			true, "alarm", 0, 35, "pq", "broken", "ok"},
+		{"classical but downgradable", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p384, LegacyChecked: true,
 			AcceptsOld: []string{"AES128-GCM-SHA256 (RSA key exchange)"}},
 			true, "alarm", 35, 35, "classical", "classical", "broken"},
-		{"classical, only TLS 1.2 left", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p256, LegacyChecked: true, AcceptsTLS12: true},
+		{"classical, only TLS 1.2 left", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519", Leaf: &p384, LegacyChecked: true, AcceptsTLS12: true},
 			false, "mixed", 36, 79, "classical", "classical", "classical"},
-		{"negotiates TLS 1.0", Session{Kind: "tls", Protocol: "TLSv1.0", Kex: "X25519", Leaf: &p256, LegacyChecked: true, AcceptsOld: []string{"TLSv1.0"}},
+		{"negotiates TLS 1.0", Session{Kind: "tls", Protocol: "TLSv1.0", Kex: "X25519", Leaf: &p384, LegacyChecked: true, AcceptsOld: []string{"TLSv1.0"}},
 			true, "alarm", 0, 35, "broken", "classical", "broken"},
 		{"small RSA leaf", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &rsa1024, LegacyChecked: true},
 			true, "alarm", 0, 35, "pq", "broken", "ok"},
-		{"legacy not tried", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p256},
+		{"legacy not tried", Session{Kind: "tls", Protocol: "TLSv1.3", Kex: "X25519MLKEM768", Leaf: &p384},
 			false, "good", 80, 100, "pq", "classical", ""},
 	}
 	for _, c := range cases {
@@ -312,5 +368,12 @@ func TestSSHParts(t *testing.T) {
 	clean := SessionScore(Session{Name: "ssh://example.com", Kind: "ssh", Protocol: "SSH", Kex: "mlkem768x25519-sha256", HostKey: "ssh-mldsa44-ed25519@openssh.com"})
 	if p := partsOf(clean); p["host key"].State != "pq" || p["old crypto"].State != "ok" {
 		t.Fatalf("parts %+v", clean.Parts)
+	}
+	nist := SessionScore(Session{Name: "ssh://example.com", Kind: "ssh", Protocol: "SSH", Kex: "mlkem768x25519-sha256", HostKey: "ecdsa-sha2-nistp256"})
+	if !nist.Alarm || nist.Points > 35 || partsOf(nist)["host key"].State != "broken" {
+		t.Fatalf("nistp256 host key %+v", nist)
+	}
+	if !hasText(nist.Reasons, "Host key ecdsa-sha2-nistp256.") {
+		t.Fatalf("host key line missing: %v", nist.Reasons)
 	}
 }

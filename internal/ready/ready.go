@@ -62,7 +62,7 @@ func AWSCertUnavailable() []Item {
 func AWSKex() []Item {
 	return []Item{
 		{Provider: "aws", Service: "CloudFront viewer", Area: "key-exchange", Status: "done",
-			Detail: "Hybrid ML-KEM is already preferred on existing viewer security policies. Do not flag a distribution for a missing PQ policy. Do flag a P-256 certificate and the origin hop.",
+			Detail: "Hybrid ML-KEM is already preferred on existing viewer security policies. Do not flag a distribution for a missing PQ policy. A P-256 certificate is a failure. The origin hop is still not post-quantum.",
 			Source: "https://aws.amazon.com/security/post-quantum-cryptography/aws-pq-readiness-confidentiality/"},
 		{Provider: "aws", Service: "CloudFront origin", Area: "key-exchange", Status: "coming-soon",
 			Detail: "AWS lists post-quantum key exchange from CloudFront to the origin as coming soon.",

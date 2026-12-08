@@ -202,7 +202,7 @@ func HideOK(run *model.Run) *model.Run {
 }
 
 // PartsLine is the parts of a score on one line for the plain format, such
-// as "key exchange pq (X25519MLKEM768, TLSv1.3) · certificate classical (P-256)".
+// as "key exchange pq (X25519MLKEM768, TLSv1.3) · certificate classical (P-384)".
 func PartsLine(parts []model.Part) string {
 	var out []string
 	for _, pt := range parts {

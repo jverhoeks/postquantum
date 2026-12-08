@@ -3,9 +3,11 @@
 // Families are pq-hybrid, pq-pure, elliptic, rsa, and old. pq-hybrid pairs a
 // post-quantum algorithm with a classical one (X25519MLKEM768,
 // ssh-mldsa44-ed25519). pq-pure has no classical half (ML-KEM-1024, ML-DSA).
-// A result is an alarm when the cryptography itself is old, or when a peer
-// that can do better still accepts old protocols or ciphers. RSA and elliptic
-// curves are scored on their own and are not alarms by themselves.
+// A result is an alarm when the cryptography itself is old, when the key or
+// the negotiated group is P-256, or when a peer that can do better still
+// accepts old protocols or ciphers. RSA, and elliptic curves other than
+// P-256, are scored on their own and are not alarms by themselves. P-384 is
+// the interim classical curve. X25519 and Ed25519 stay mixed.
 //
 // Points: 80 and above is good, 36 to 79 is mixed, 35 and below is the alarm cap.
 // A live service whose only alarm is that it still accepts old protocols or
@@ -124,7 +126,8 @@ func SessionScore(s Session) model.Score {
 		if n := s.Leaf.SANs.Count(); n > 25 {
 			reasons = append(reasons, fmt.Sprintf("The leaf covers %d names with one key. A leak of that key exposes all of them, and every rotation touches them all.", n))
 		}
-		if IsPQ(family) && !IsPQ(lf) {
+		// A P-256 leaf is already an error, so the "this can wait" line would contradict it.
+		if IsPQ(family) && !IsPQ(lf) && !s.Leaf.P256 {
 			reasons = append(reasons, "Key exchange is post-quantum, but the server proves its identity with a classical "+keyLabel(*s.Leaf)+" key. Recorded traffic stays safe. Forging that identity needs a quantum computer at connection time, so this can wait for post-quantum certificates from the CA.")
 		}
 	}
@@ -144,6 +147,12 @@ func SessionScore(s Session) model.Score {
 
 	if s.HostKey != "" {
 		reasons = append(reasons, "Host key "+s.HostKey+".")
+		_, _, hostAlarm, hostDetail := sshSig(canonicalSSH(s.HostKey, 0), 0)
+		if hostAlarm {
+			alarm, hard = true, true
+			reasons = append(reasons, hostDetail)
+			actions = append(actions, hostKeyAction(s.HostKey))
+		}
 	}
 
 	if len(s.PQGroups) > 0 {
@@ -237,7 +246,7 @@ func sessionParts(s Session, kexFamily string, kexAlarm, authBroken bool) []mode
 		switch {
 		case strings.Contains(h, "mldsa") || strings.Contains(h, "slhdsa") || strings.Contains(h, "sphincs"):
 			auth.State = "pq"
-		case strings.Contains(h, "dss"):
+		case strings.Contains(h, "dss") || strings.Contains(h, "nistp256"):
 			auth.State = "broken"
 		}
 		parts = append(parts, auth)
@@ -310,6 +319,9 @@ func SSHKeyScore(name, where, keyType string, bits int, experimental bool) model
 	}
 	if family == "elliptic" && strings.Contains(canon, "ed25519") {
 		actions = append(actions, "Keep this Ed25519 key for older servers. Add a hybrid key beside it: pqcheck gen ssh --type mldsa44-ed25519")
+	}
+	if strings.Contains(canon, "nistp256") {
+		actions = append(actions, hostKeyAction(canon))
 	}
 	return Finish(name, "ssh-key", where, family, points, alarm, labels, reasons, actions)
 }
@@ -387,7 +399,7 @@ func kexBase(kex string) (points int, family string, alarm bool, labels, reasons
 	case strings.Contains(n, "mlkem") || strings.Contains(n, "kyber") || strings.Contains(n, "sntrup"):
 		switch {
 		case strings.Contains(n, "p256") || strings.Contains(n, "secp256") || strings.Contains(n, "nistp256"):
-			return 70, "pq-hybrid", false, []string{"pq-hybrid", "elliptic"}, []string{"Hybrid post-quantum key exchange " + kex + " still uses a P-256 classical half. X25519MLKEM768 is the usual choice."}, nil
+			return 70, "pq-hybrid", false, []string{"pq-hybrid", "elliptic"}, []string{"Hybrid post-quantum key exchange " + kex + " still uses a P-256 classical half. Recorded traffic stays protected by ML-KEM. Prefer X25519MLKEM768. The P-256 half is the curve to retire."}, nil
 		case !hasClassicalHalf(n):
 			return 75, "pq-pure", false, []string{"pq-pure"}, []string{"Pure post-quantum key exchange " + kex + " has no classical half. A hybrid is the safer default."}, nil
 		default:
@@ -396,11 +408,11 @@ func kexBase(kex string) (points int, family string, alarm bool, labels, reasons
 	case strings.Contains(n, "p521") || strings.Contains(n, "secp521"):
 		return 60, "elliptic", false, []string{"elliptic"}, []string{"Elliptic key exchange " + kex + ". Recorded traffic is exposed to a later quantum computer."}, []string{"Enable the hybrid group X25519MLKEM768 (TLS) or mlkem768x25519-sha256 (SSH)."}
 	case strings.Contains(n, "p384") || strings.Contains(n, "secp384"):
-		return 60, "elliptic", false, []string{"elliptic"}, []string{"Elliptic P-384 key exchange " + kex + ". No post-quantum half."}, []string{"Enable the hybrid group X25519MLKEM768 (TLS) or mlkem768x25519-sha256 (SSH)."}
+		return 60, "elliptic", false, []string{"elliptic"}, []string{"Elliptic P-384 key exchange " + kex + ". P-384 is the interim classical curve. No post-quantum half."}, []string{"Enable the hybrid group X25519MLKEM768 (TLS) or mlkem768x25519-sha256 (SSH)."}
 	case n == "x25519" || strings.Contains(n, "curve25519"):
 		return 60, "elliptic", false, []string{"elliptic"}, []string{"Elliptic X25519 key exchange. No post-quantum half, so recorded traffic can be decrypted later."}, []string{"Enable the hybrid group X25519MLKEM768 (TLS) or mlkem768x25519-sha256 (SSH)."}
 	case strings.Contains(n, "p256") || strings.Contains(n, "prime256") || strings.Contains(n, "secp256"):
-		return 55, "elliptic", false, []string{"elliptic"}, []string{"Elliptic P-256 key exchange " + kex + ". This is the curve Chrome is removing from public CA keys."}, []string{"Enable X25519MLKEM768. Move new CA keys off P-256."}
+		return 35, "elliptic", true, []string{"elliptic"}, []string{"Elliptic P-256 key exchange " + kex + ". P-256 is an error."}, []string{"Enable X25519MLKEM768. Where a hybrid is unavailable, offer P-384 (secp384r1) ahead of P-256 and X25519."}
 	case strings.Contains(n, "diffie") || strings.Contains(n, "ffdhe") || strings.Contains(n, "group"):
 		old := strings.Contains(n, "sha1") || strings.Contains(n, "group1") || strings.Contains(n, "group14sha1")
 		if old {
@@ -430,10 +442,11 @@ func certPoints(c model.CertRecord, standalone bool, now time.Time) (points int,
 		family, points = "elliptic", 70
 		detail = fmt.Sprintf("Elliptic %s %s, %s.", c.Curve, c.SignatureAlgorithm, life)
 	case c.P256:
-		family, points = "elliptic", 60
-		detail = fmt.Sprintf("Elliptic P-256 %s, %s.", c.SignatureAlgorithm, life)
+		family, points, alarm = "elliptic", 35, true
+		detail = fmt.Sprintf("Elliptic P-256 %s, %s. P-256 is an error.", c.SignatureAlgorithm, life)
 		if !c.IsCA {
-			detail += " Leaf P-256 is outside Chrome's CA cutoff. Chrome has asked sites to move server keys off P-256."
+			detail += " Chrome stops trusting public CA keys that use P-256 on 15 March 2027 and has asked sites to move server keys off P-256."
+			actions = []string{"Reissue this certificate on P-384, or on RSA of at least 3072 bits."}
 		}
 	case c.Family == "rsa" && c.Bits > 0 && c.Bits < 2048:
 		family, points, alarm = "rsa", 15, true
@@ -481,13 +494,21 @@ func p256CA(c model.CertRecord, public bool, coveredUntil, now time.Time) (alarm
 		}
 	}
 	base := fmt.Sprintf("CA %s uses ECDSA P-256.%s", name, named)
+	action = "Replace the certificate with a chain whose CA keys are P-384 or RSA of at least 3072 bits, or ML-DSA for a private CA."
 	if !public {
-		return false, base + " Chrome's 15 March 2027 cutoff applies to public CAs. A private CA should still move to ML-DSA or P-384.", "Issue new private CAs with ML-DSA-65 or P-384. pqcheck gen cert --ca --alg mldsa65"
+		return true, base + " A private CA on P-256 is an error. Issue the next one with ML-DSA-65 or P-384.", "Issue new private CAs with ML-DSA-65 or P-384. pqcheck gen cert --ca --alg mldsa65"
 	}
 	if until.Before(model.ChromeP256Deadline) {
-		return false, fmt.Sprintf("%s This certificate expires %s, before Chrome's 15 March 2027 cutoff, so this copy dies first. Renew onto a chain whose CA keys are P-384 or RSA of at least 3072 bits.", base, until.UTC().Format("2006-01-02")), "On renewal, use a chain with no P-256 CA key."
+		return true, fmt.Sprintf("%s This certificate expires %s, before Chrome's 15 March 2027 cutoff, so this copy dies first. P-256 is already an error. Renew onto P-384 or RSA of at least 3072 bits.", base, until.UTC().Format("2006-01-02")), action
 	}
-	return true, fmt.Sprintf("%s Chrome stops trusting public CA keys that use P-256 on %s. This certificate is still valid that day.", base, model.ChromeP256Deadline.Format("2006-01-02")), "Replace the certificate with a chain that has no P-256 CA key before 15 March 2027."
+	return true, fmt.Sprintf("%s Chrome stops trusting public CA keys that use P-256 on %s. This certificate is still valid that day, and P-256 is an error now.", base, model.ChromeP256Deadline.Format("2006-01-02")), action
+}
+
+func hostKeyAction(key string) string {
+	if strings.Contains(strings.ToLower(key), "nistp256") {
+		return "Replace the host key with ecdsa-sha2-nistp384 or ssh-mldsa44-ed25519. P-256 is an error."
+	}
+	return "Replace this host key. Use ssh-mldsa44-ed25519 or ecdsa-sha2-nistp384."
 }
 
 func leafUntil(s Session) time.Time {
@@ -524,9 +545,9 @@ func classifyKeyAlgo(algo string) (points int, family string, alarm bool, detail
 	case strings.Contains(n, "ml") && strings.Contains(n, "dsa") || strings.Contains(n, "slh"):
 		return 90, "pq-pure", false, "Key algorithm " + algo + " is a post-quantum signature.", ""
 	case strings.Contains(n, "secp384") || strings.Contains(n, "p_384") || strings.Contains(n, "p384"):
-		return 70, "elliptic", false, "Key algorithm " + algo + " is elliptic P-384.", ""
+		return 70, "elliptic", false, "Key algorithm " + algo + " is elliptic P-384, the interim classical curve.", ""
 	case strings.Contains(n, "prime256") || strings.Contains(n, "secp256") || strings.Contains(n, "p_256") || strings.Contains(n, "p256"):
-		return 60, "elliptic", false, "Key algorithm " + algo + " is elliptic P-256.", "Prefer P-384 or ML-DSA for anything new. Public P-256 CA keys are removed from Chrome on 15 March 2027."
+		return 35, "elliptic", true, "Key algorithm " + algo + " is elliptic P-256. P-256 is an error.", "Reissue on P-384 or RSA of at least 3072 bits. ACM public certificates cannot be ML-DSA. A private certificate can come from an ML-DSA CA."
 	case strings.Contains(n, "rsa_1024") || strings.Contains(n, "rsa1024") || strings.Contains(n, "1024"):
 		return 15, "rsa", true, "Key algorithm " + algo + " is RSA below 2048 bits.", "Replace this key. Use RSA 3072 or more, or ML-DSA."
 	case strings.Contains(n, "rsa_2048") || strings.Contains(n, "rsa2048") || n == "rsa":
@@ -598,10 +619,12 @@ func sshSig(canon string, bits int) (points int, family string, alarm bool, deta
 		return 90, "pq-hybrid", false, "Hybrid ML-DSA-44 and Ed25519 signature. Both ends need OpenSSH 10.6."
 	case strings.Contains(canon, "ed25519"):
 		return 70, "elliptic", false, "Ed25519 signature. Sound classical key. Quantum-vulnerable. Keep it beside a hybrid key."
-	case strings.Contains(canon, "nistp384") || strings.Contains(canon, "nistp521"):
+	case strings.Contains(canon, "nistp384"):
+		return 65, "elliptic", false, canon + " elliptic signature. P-384 is the interim classical host key."
+	case strings.Contains(canon, "nistp521"):
 		return 65, "elliptic", false, canon + " elliptic signature."
 	case strings.Contains(canon, "nistp256"):
-		return 55, "elliptic", false, "ECDSA P-256 signature. Prefer ssh-mldsa44-ed25519 or a P-384 host key for anything new."
+		return 35, "elliptic", true, "ECDSA P-256 signature. P-256 is an error. Use ecdsa-sha2-nistp384 or ssh-mldsa44-ed25519."
 	case canon == "rsa":
 		if bits > 0 && bits < 2048 {
 			return 15, "rsa", true, fmt.Sprintf("RSA %d SSH key is too small.", bits)

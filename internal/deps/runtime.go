@@ -5,6 +5,14 @@ import (
 	"strings"
 )
 
+const (
+	p384Go     = " P-384: crypto/elliptic.P384 and tls.CurveP384 are in every graded Go. They are not a default TLS key share; set CurvePreferences. Go 1.26 adds the SecP384r1MLKEM1024 hybrid."
+	p384Node   = " P-384: secp384r1 (prime384v1) is in crypto and in tls ecdhCurve. The default is auto, not P-384 first."
+	p384Java   = " P-384: SunEC has secp384r1. jdk.tls.namedGroups includes it, and it is not preferred over X25519MLKEM768."
+	p384Dotnet = " P-384: ECCurve.NamedCurves.nistP384 since .NET Core. ECDsa.Create(ECCurve.NamedCurves.nistP384). SslStream group order follows the OS."
+	p384PHP    = " P-384: prime384v1 is in OpenSSL since 1.0.0. PHP has no curve preference of its own."
+)
+
 func gradeRuntime(rt Runtime) []Result {
 	switch rt.Eco {
 	case "go":
@@ -32,10 +40,10 @@ func gradeGo(rt Runtime) []Result {
 		switch {
 		case compareVersions(rt.Version, "1.23") < 0:
 			r.Level, r.Need = "watch", "1.24"
-			r.Detail = "Built with this go line, crypto/tls keeps classical key exchange by default (GODEBUG tlsmlkem=0). Set go 1.24 or later for X25519MLKEM768 by default." + scope
+			r.Detail = "Built with this go line, crypto/tls keeps classical key exchange by default (GODEBUG tlsmlkem=0). Set go 1.24 or later for X25519MLKEM768 by default." + scope + p384Go
 		case compareVersions(rt.Version, "1.24") < 0:
 			r.Level, r.Need = "watch", "1.24"
-			r.Detail = "Go 1.23 defaults offer only the draft X25519Kyber768Draft00. Set go 1.24 or later for the standard X25519MLKEM768 and crypto/mlkem." + scope
+			r.Detail = "Go 1.23 defaults offer only the draft X25519Kyber768Draft00. Set go 1.24 or later for the standard X25519MLKEM768 and crypto/mlkem." + scope + p384Go
 		default:
 			r.Level = "ok"
 			have := []string{"X25519MLKEM768 by default and crypto/mlkem (1.24)"}
@@ -45,7 +53,7 @@ func gradeGo(rt Runtime) []Result {
 			if compareVersions(rt.Version, "1.27") >= 0 {
 				have = append(have, "crypto/mldsa and ML-DSA certificates (1.27)")
 			}
-			r.Detail = "Supported: " + strings.Join(have, "; ") + "." + scope
+			r.Detail = "Supported: " + strings.Join(have, "; ") + "." + scope + p384Go
 			if compareVersions(rt.Version, "1.27") < 0 {
 				r.Detail += " Go 1.27 adds crypto/mldsa."
 			}
@@ -81,7 +89,7 @@ func gradeNode(rt Runtime) Result {
 		(major == 24 && compareVersions(v, "24.5.0") >= 0) || major >= 25
 	if !tls {
 		r.Level, r.Need = "watch", "24.7.0"
-		r.Detail = "Node " + rt.Version + from + " bundles an OpenSSL without ML-KEM, so TLS stays classical. Node 24.7.0 or later has hybrid TLS and the ML-KEM and ML-DSA APIs; 22.20.0 or later has hybrid TLS only."
+		r.Detail = "Node " + rt.Version + from + " bundles an OpenSSL without ML-KEM, so TLS stays classical. Node 24.7.0 or later has hybrid TLS and the ML-KEM and ML-DSA APIs; 22.20.0 or later has hybrid TLS only." + p384Node
 		return r
 	}
 	var have []string
@@ -97,7 +105,7 @@ func gradeNode(rt Runtime) Result {
 		have = append(have, "SLH-DSA (24.8.0)")
 	}
 	r.Level = "ok"
-	r.Detail = "Node " + rt.Version + from + ": " + strings.Join(have, "; ") + ". A distro build linked to an older system OpenSSL does not have these."
+	r.Detail = "Node " + rt.Version + from + ": " + strings.Join(have, "; ") + ". A distro build linked to an older system OpenSSL does not have these." + p384Node
 	if major == 22 {
 		r.Detail += " The 22 line has no ML-KEM or ML-DSA APIs; those need 24.7.0."
 	}
@@ -116,7 +124,7 @@ func gradeJava(rt Runtime) Result {
 	from := " (" + rt.From + ")"
 	if rt.From != ".java-version" && rt.From != ".sdkmanrc" {
 		r.Level = "info"
-		r.Detail = "Java " + rt.Version + from + " is the compile target, not the JDK that runs the code. " + table
+		r.Detail = "Java " + rt.Version + from + " is the compile target, not the JDK that runs the code. " + table + p384Java
 		return r
 	}
 	v, _, _ := strings.Cut(rt.Version, "-")
@@ -130,13 +138,13 @@ func gradeJava(rt Runtime) Result {
 	switch {
 	case tls:
 		r.Level = "ok"
-		r.Detail = "JDK " + rt.Version + from + ": ML-KEM and ML-DSA APIs, and X25519MLKEM768 in TLS by default."
+		r.Detail = "JDK " + rt.Version + from + ": ML-KEM and ML-DSA APIs, and X25519MLKEM768 in TLS by default." + p384Java
 	case apis:
 		r.Level, r.Need = "watch", "25.0.5"
-		r.Detail = "JDK " + rt.Version + from + " has the ML-KEM and ML-DSA APIs, but its TLS stays classical. " + table
+		r.Detail = "JDK " + rt.Version + from + " has the ML-KEM and ML-DSA APIs, but its TLS stays classical. " + table + p384Java
 	default:
 		r.Level, r.Need = "watch", "25.0.5"
-		r.Detail = "JDK " + rt.Version + from + " has no ML-KEM or ML-DSA. " + table
+		r.Detail = "JDK " + rt.Version + from + " has no ML-KEM or ML-DSA. " + table + p384Java
 	}
 	return r
 }
@@ -150,7 +158,7 @@ func gradeDotnet(rt Runtime) Result {
 	const os = " Each class reports IsSupported: it needs OpenSSL 3.5+ on Linux or a Windows build with PQC. SslStream hybrid TLS follows the OS, not the .NET version (off by default on Windows)."
 	if compareVersions(rt.Version, "10.0") < 0 {
 		r.Level, r.Need = "watch", "10.0"
-		r.Detail = ".NET " + rt.Version + from + " has no MLKem or MLDsa. Target net10.0, or add Microsoft.Bcl.Cryptography 10.0.0 (Windows only below net10.0)." + os
+		r.Detail = ".NET " + rt.Version + from + " has no MLKem or MLDsa. Target net10.0, or add Microsoft.Bcl.Cryptography 10.0.0 (Windows only below net10.0)." + os + p384Dotnet
 		return r
 	}
 	r.Level = "ok"
@@ -158,7 +166,7 @@ func gradeDotnet(rt Runtime) Result {
 	if compareVersions(rt.Version, "11.0") >= 0 {
 		r.Detail += " CompositeMLKem (11.0, experimental)."
 	}
-	r.Detail += os
+	r.Detail += os + p384Dotnet
 	return r
 }
 
@@ -166,6 +174,6 @@ func gradeDotnet(rt Runtime) Result {
 // ML-DSA through openssl_sign follow the linked OpenSSL.
 func gradePHP(rt Runtime) Result {
 	r := Result{Eco: "php", Name: "php", Version: rt.Version, File: rt.File, Source: phpSource, Level: "info"}
-	r.Detail = "PHP " + rt.Version + " (" + rt.From + "). PHP has no ML-KEM or ML-DSA API; TLS offers X25519MLKEM768 when PHP is linked to OpenSSL 3.5+, and ML-DSA via openssl_sign needs PHP 8.4+ with OpenSSL 3.5+. A lockfile cannot show which OpenSSL is linked."
+	r.Detail = "PHP " + rt.Version + " (" + rt.From + "). PHP has no ML-KEM or ML-DSA API; TLS offers X25519MLKEM768 when PHP is linked to OpenSSL 3.5+, and ML-DSA via openssl_sign needs PHP 8.4+ with OpenSSL 3.5+. A lockfile cannot show which OpenSSL is linked." + p384PHP
 	return r
 }
