@@ -1,10 +1,26 @@
 # pqcheck
 
-## News · 8 December 2026
+## Post-quantum news timeline
 
-Chrome plans to reject publicly trusted TLS chains containing a P-256 CA key starting **15 March 2027**. Even a site with a P-384 leaf can be affected if its intermediate CA uses P-256. Inspect the chain with `pqcheck roots example.com`. [Chrome Security Team announcement](https://blog.google/security/keeping-https-connections-safe-in-chrome/)
+**Updated 9 December 2026.** The December announcements concern three different developments: published lattice research, private AI-assisted findings about deployed cryptography, and planned changes to public certificate trust. The labs have kept the affected algorithms and attack costs private. Their statement gives no basis for declaring a particular deployed curve broken. [Joint statement from OpenAI and Anthropic](https://openai.com/index/joint-statement-recent-advances-cryptography/)
 
-pqcheck v0.2.0 applies a broader migration policy. It flags P-256 certificates, SSH host keys and plain P-256 key exchange as errors. Use `pqcheck deps .` to see which detected libraries support P-384 as an interim classical option.
+| Date | What happened |
+| --- | --- |
+| 13 Aug 2024 | NIST finalized ML-KEM for establishing shared secrets and ML-DSA and SLH-DSA for signatures. A TLS service can migrate its key exchange while its certificate chain still uses classical signatures. [NIST standards announcement](https://www.nist.gov/news-events/news/2024/08/nist-releases-first-3-finalized-post-quantum-encryption-standards) |
+| 31 Mar 2026 | Google Quantum AI and collaborators published lower estimates for the resources a future fault-tolerant quantum computer would need to attack elliptic-curve cryptography. The result was a circuit cost estimate. [Google Research](https://research.google/blog/safeguarding-cryptocurrency-by-disclosing-quantum-vulnerabilities-responsibly/) |
+| 22 May 2026 | Apple published its corecrypto implementations of ML-KEM and ML-DSA alongside machine-checked proofs of conformance to the NIST specifications. This gives independent reviewers both the production code and the evidence Apple used to validate it. [Apple Security Research](https://security.apple.com/blog/formal-verification-corecrypto/) |
+| 30 Nov–1 Dec 2026 | Anthropic published four papers, including a theoretical advance concerning a lattice problem underlying standardized PQC. The UK National Cyber Security Centre reviewed the implications and retained its migration guidance. [NCSC assessment](https://www.ncsc.gov.uk/sites/default/files/2026-12/NCSC-statement-on-recent-post-quantum-cryptography-research_0.pdf) |
+| 1 Dec | IBM described PQC capabilities already available in its z17, LinuxONE 5 and Power11 systems, including secure boot. For operators, firmware signatures are a separate migration task from the TLS connections those machines serve. [IBM deployment update](https://newsroom.ibm.com/blog-ibm-advances-post-quantum-protections-for-clients) |
+| 2 Dec | After private disclosures by AI companies, NSA urged operators and suppliers of US national security systems to accelerate PQC migration immediately. ONCD, NSA and CISA assessed the immediate risk to deployed systems as limited. [NSA advisory](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) · [Joint assessment](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/) |
+| 2 Dec | Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle jointly endorsed faster adoption of NIST’s PQC standards. AWS also reported that a majority of its API endpoints already supported PQC and that it was accelerating the remaining rollout. For a particular endpoint, the negotiated key exchange still depends on the client. [Industry statement](https://openai.com/index/joint-statement-post-quantum-cryptography/) · [AWS Security Team](https://aws.amazon.com/blogs/security/accelerating-the-adoption-of-post-quantum-cryptography/) |
+| 2 Dec | In a separate hardware experiment, Quantinuum reported running a fault-tolerant logical computation with a GPU decoding error signals in real time. The experiment demonstrated error correction during computation. [Quantinuum announcement](https://quantinuum.gcs-web.com/news-releases/news-release-details/quantinuum-demonstrates-first-fault-tolerant-quantum-computation) |
+| 3 Dec | NIST reaffirmed confidence in its PQC standards, called for faster migration of high-risk systems and announced a review of its deprecation schedule for quantum-vulnerable algorithms. [NIST assessment](https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security) |
+| 3 Dec | Cloudflare brought its company-wide migration target forward from 2029 to **2027**. It reported that **73% of human connections** to its network already used post-quantum encryption, while those connections still used classical certificates for authentication. On the separate leg from Cloudflare to an origin server, it already supported post-quantum authentication with a private CA. [Cloudflare’s Project Quantum Leap](https://blog.cloudflare.com/project-quantum-leap/) |
+| 3–4 Dec | Chrome and Edge announced plans to withdraw trust in publicly trusted TLS chains containing a P-256 CA key by **15 March 2027**. A P-384 leaf can still chain through a P-256 intermediate. [Chrome announcement](https://blog.google/security/keeping-https-connections-safe-in-chrome/) · [Edge announcement](https://blogs.windows.com/msedgedev/2026/12/04/post-quantum-certificate-changes-coming-to-microsoft-edge/) |
+| 5 Dec | OpenAI and Anthropic said they had independently found mathematical weaknesses while testing unreleased models. They described the findings as separate from the public lattice papers and said NIST’s PQC standards were unaffected. Both labs targeted the **first half of 2027** for their own migrations, with critical systems moving earlier. [Labs’ joint disclosure](https://openai.com/index/joint-statement-recent-advances-cryptography/) |
+| 8 Dec | Anthropic announced restrictions on using Claude to develop attacks against widely deployed cryptography. This was a change in model-use policy. [Associated Press reporting](https://apnews.com/article/d5b36b40e9086d99e62387ff016e37dc) |
+
+**What to check now.** Run `pqcheck roots example.com` to inspect the certificate chain and `pqcheck probe example.com` to see which key exchange the endpoint negotiates. pqcheck v0.2.0 applies a broader migration policy than the browser announcements: it also flags P-256 leaf certificates, SSH host keys and plain P-256 key exchange. `pqcheck deps .` identifies libraries with P-384 support for an interim classical migration. [Package versions and provider requirements](#packages-with-post-quantum-and-p-384-support)
 
 ## Overview
 
@@ -256,7 +272,39 @@ The first version that counts as post-quantum ready, checked on 8 December 2026:
 
 PHP has no PQ API of its own, and .NET's PQ classes and TLS depend on the OS, so for both the runtime row is `info` or a version floor, not a promise. A Java version in `pom.xml` or a Gradle toolchain is the compile target, not the JDK that runs the code, so only a pinned JDK (`.java-version`, `.sdkmanrc`) is graded. Every row in `internal/deps/rules.go` has a source link (a changelog or release list where there is one, otherwise the registry page). A library not in the table is not graded.
 
-P-384 is the interim classical curve. These stacks can use it today, with no new minimum version: Go (`crypto/elliptic.P384` and `tls.CurveP384`, not a default key share; set `CurvePreferences`; Go 1.26 also has `SecP384r1MLKEM1024`), Node (`secp384r1`), the JDK (`SunEC`), .NET (`ECCurve.NamedCurves.nistP384`), OpenSSL (`prime384v1`), Python `ec.SECP384R1()`, rustls `SECP384R1` (add it; the default list is `X25519MLKEM768` then `X25519`), Bouncy Castle, and SSH `ecdsa-sha2-nistp384`. bctls 1.86 puts `SecP384r1MLKEM1024` in the default groups. `@noble/post-quantum` 0.5.0 has an ML-KEM hybrid with P-384; prefer the X25519 hybrid. A pure ML-KEM crate does not speak curves, so it gets no P-384 note. `ring` can do P-384 and still has no post-quantum algorithms.
+### Packages with post-quantum and P-384 support
+
+P-384 (secp384r1) is a classical curve. If a protocol requires **P-384 and ML-KEM in the same key exchange**, check the named group. A P-384 certificate or SSH host key identifies a signer and can accompany a different key exchange.
+
+| Package or runtime | Version | P-384 hybrid available |
+|---|---|---|
+| Go `crypto/tls` | 1.26 | TLS `SecP384r1MLKEM1024` enabled by default. [Go release notes](https://go.dev/doc/go1.26) |
+| OpenSSL | 3.5.0 | TLS `SecP384r1MLKEM1024`. Rust’s `openssl` crate and Python’s `pyOpenSSL` inherit group support from the OpenSSL library loaded at runtime. [OpenSSL supported groups](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/) |
+| Java `org.bouncycastle:bctls-jdk18on` | 1.86 for inclusion in the default groups | TLS `SecP384r1MLKEM1024`. [BC Java release notes](https://github.com/bcgit/bc-java/blob/main/docs/releasenotes.md) |
+| Java `org.apache.sshd:sshd-core` | 2.15.0 | SSH `mlkem1024nistp384-sha384`, with Bouncy Castle on the classpath. [Apache MINA SSHD release notes](https://github.com/apache/mina-sshd/blob/master/docs/changes/2.15.0.md) |
+| npm `@noble/post-quantum` | 0.5.0 | P-384 + ML-KEM hybrid primitive for application code. [noble releases](https://github.com/paulmillr/noble-post-quantum/releases) |
+
+For applications that need **both capabilities in one stack**, the following are feature floors for the operation shown. Use a maintained patch release. For TLS and SSH, peers must also agree on a group.
+
+| Package | Minimum for the listed PQ capability | Role of P-384 |
+|---|---|---|
+| Go `golang.org/x/crypto/ssh` | v0.38.0 with Go 1.24 for ML-KEM/X25519 | SSH host key |
+| Python `cryptography` | 47.0.0 with AWS-LC or BoringSSL, or 48.0.0 with OpenSSL 3.5+ for ML-KEM and ML-DSA | ECDH and ECDSA via `SECP384R1` |
+| Python `asyncssh` | 2.18.0 with liboqs for ML-KEM exchange, or 2.24.0 with `cryptography` 48+ | SSH host key |
+| Python `paramiko` | 5.1.0 with ML-KEM-capable `cryptography` 48+ | SSH host key |
+| Python `pycryptodome` | 4.1.0 for ML-DSA, 4.2.0 for ML-KEM | ECC keys |
+| npm `jose` | 6.1.0 for ML-DSA identifiers, with a runtime supporting ML-DSA via Web Crypto | ES384 signatures |
+| Rust `rustls` | 0.23.22 with the aws-lc-rs provider for hybrid TLS, 0.23.27 for default preference | Classical TLS group |
+| Rust `aws-lc-rs` | 1.12.0 for stable ML-KEM, 1.18.0 for stable ML-DSA | ECDH and ECDSA |
+| Java `bcprov-jdk18on` or `bcprov-jdk15to18` | 1.79 for standardized ML-KEM, ML-DSA and SLH-DSA | ECDH and ECDSA |
+| Java `com.github.mwiede:jsch` | 0.2.22 for ML-KEM SSH exchange with a suitable provider, 0.2.25 for JDK 24’s built-in ML-KEM | SSH host key |
+| Java `AmazonCorrettoCryptoProvider` | 2.5.0 for ML-DSA | ECDH and ECDSA |
+| Java `conscrypt-openjdk-uber` | 2.6.0 for ML-KEM/X25519 TLS | Classical TLS group |
+| Java `com.google.crypto.tink:tink` | 1.21.0 for ML-DSA | ECDSA P-384 with SHA-384 |
+| NuGet `BouncyCastle.Cryptography` | 2.5.0 for standardized PQ primitives, 2.7.0 for ML-KEM/X25519 TLS | ECDH and ECDSA |
+| NuGet `SSH.NET` | 2025.0.0 for ML-KEM/X25519 SSH exchange | SSH host key |
+
+The [package rules and upstream changelogs](internal/deps/rules.go) document the version and provider requirements used by `pqcheck deps`.
 
 A lockfile entry is not proof that the code uses the library. Only a `warn` changes the exit code, and only with `--strict`. "Dependencies to update" at the end lists every `watch` and `warn` with the version to move to.
 
